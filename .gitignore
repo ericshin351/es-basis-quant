@@ -11,10 +11,9 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 
-# Data files (keep directory structure via .gitkeep, ignore large local caches)
+# Data files (ignore raw cache, allow committed processed benchmark dataset)
 data/raw/*.csv
 data/raw/*.parquet
-data/processed/*.csv
 data/processed/*.parquet
 
 # OS & Editor files
