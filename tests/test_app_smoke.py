@@ -20,3 +20,13 @@ def test_streamlit_dashboard_renders_without_error():
     at.run()
     assert not at.exception
     assert len(at.warning) > 0
+    assert at.selectbox[4].value == "fixed"
+    for policy in ["daily", "threshold"]:
+        at.selectbox[4].select(policy)
+        at.run()
+        assert not at.exception
+        comparison = next(
+            table.value for table in at.dataframe if "Policy" in table.value
+        )
+        assert list(comparison.Policy) == ["fixed", "daily", "threshold"]
+        assert comparison.iloc[0]["Resize days"] == 0

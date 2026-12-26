@@ -7,6 +7,8 @@ Launch locally:
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
@@ -15,6 +17,7 @@ import streamlit as st
 
 from src.backtest import (
     BacktestConfig,
+    REBALANCE_MODES,
     equity,
     compute_performance_summary,
     run_backtest,
@@ -131,6 +134,18 @@ def main() -> None:
         )
         spot_leg = st.selectbox("Cash leg", ["spy", "index"])
         funding = st.selectbox("Financing rate", ["sofr", "tbill", "pricing"])
+        rebalance_mode = st.selectbox(
+            "Rebalancing",
+            REBALANCE_MODES,
+            help="Fixed locks entry quantities. Daily recalculates both legs. Threshold replaces the pair only after a notional breach.",
+        )
+        threshold_pct = st.slider(
+            "Notional drift threshold (%)",
+            1,
+            20,
+            5,
+            help="Used for the threshold row of the comparison, even when another policy is selected.",
+        )
         integer = st.checkbox(
             "Whole ES contracts ($10m reference notional)", value=True
         )
@@ -195,6 +210,8 @@ def main() -> None:
 
     bt_cfg = BacktestConfig(
         spot_leg=spot_leg,
+        rebalance_mode=rebalance_mode,
+        rebalance_threshold=threshold_pct / 100,
         funding=funding,
         integer_contracts=integer,
         strategy_mode=strategy_mode,
@@ -259,7 +276,7 @@ def main() -> None:
             "Fair Value & No-Arbitrage Band",
             "Implied Repo & Funding Regimes",
             "Backtest & Tear-Sheet",
-            "Latency & Cost Sensitivity",
+            "Rebalancing, Latency & Costs",
         ]
     )
 
@@ -500,7 +517,7 @@ def main() -> None:
     with tab3:
         st.subheader(
             f"Cumulative Excess Return Curve — {strategy_mode} "
-            f"(Lag={execution_lag_days}D, Cost={one_way_cost_bps:.2f} bps, {notional_leverage:.0f}x Notional)"
+            f"({rebalance_mode}, Lag={execution_lag_days}D, Cost={one_way_cost_bps:.2f} bps, {notional_leverage:.0f}x Notional)"
         )
         fig_bt = make_subplots(
             rows=3,
@@ -611,7 +628,34 @@ def main() -> None:
             )
     # === TAB 4: Execution-Lag & Cost Sensitivity ===
     with tab4:
-        st.subheader("Cost and latency sensitivity at 1×")
+        st.subheader("Rebalancing comparison at 1×")
+        st.caption(
+            f"Same signals and fills for each policy. Threshold triggers above {threshold_pct}% drift in ES reference notional. Resizing counts days when either quantity changes during a position."
+        )
+        comparisons = []
+        for policy in REBALANCE_MODES:
+            simulation = (
+                bt_df
+                if policy == rebalance_mode
+                else run_backtest(priced_df, replace(bt_cfg, rebalance_mode=policy))
+            )
+            summary = compute_performance_summary(simulation)
+            comparisons.append(
+                {
+                    "Policy": policy,
+                    "Trades": int(summary["num_trades"]),
+                    "Resize days": summary["resize_days"],
+                    "Resize cost (bp)": summary["resize_cost_bps"],
+                    "Total cost (bp)": summary["total_cost_drag_bps"],
+                    "Annual net (%)": summary["net_ann_return_pct"],
+                    "Sharpe": summary["net_sharpe"],
+                    "Drawdown (%)": summary["max_drawdown_pct"],
+                }
+            )
+        st.dataframe(
+            pd.DataFrame(comparisons).round(3), hide_index=True, width="stretch"
+        )
+        st.subheader(f"Cost and latency sensitivity at 1× ({rebalance_mode})")
         sens_df = run_cost_and_lag_sensitivity(
             priced_df,
             base_config=bt_cfg,

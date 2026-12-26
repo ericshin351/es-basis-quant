@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 344" width="960" height="344" role="img" aria-labelledby="title desc">
+<title id="title">Net Sharpe with 95% block bootstrap intervals</title>
+<desc id="desc">Only the theoretical index band interval lies entirely above zero. Both SPY point estimates are negative.</desc>
+<rect width="960" height="344" rx="14" fill="#f5f8fb"/>
+<g font-family="Arial, sans-serif" fill="#162c42" font-size="17">
+<text x="26" y="36" font-size="22" font-weight="bold">Net Sharpe and 95% block bootstrap intervals</text>
+<text x="26" y="65" fill="#485e72">Fixed quantities  /  Next session close  /  1 bp per one-way pair trade</text>
+<text x="934" y="100" text-anchor="end" fill="#485e72" font-size="15">Estimate [lower, upper]</text>
+<path d="M222.0 109V292" stroke="#d7dee8" stroke-width="1.5"/><text x="222.0" y="319" text-anchor="middle" fill="#485e72">-0.8</text>
+<path d="M342.0 109V292" stroke="#d7dee8" stroke-width="1.5"/><text x="342.0" y="319" text-anchor="middle" fill="#485e72">-0.4</text>
+<path d="M462.0 109V292" stroke="#55677c" stroke-width="1.5"/><text x="462.0" y="319" text-anchor="middle" fill="#485e72">0</text>
+<path d="M582.0 109V292" stroke="#d7dee8" stroke-width="1.5"/><text x="582.0" y="319" text-anchor="middle" fill="#485e72">0.4</text>
+<path d="M702.0 109V292" stroke="#d7dee8" stroke-width="1.5"/><text x="702.0" y="319" text-anchor="middle" fill="#485e72">0.8</text>
+<text x="26" y="136" font-weight="bold">Index  /  Z-score</text><path stroke="#2158a1" stroke-width="4" d="M316.20 130H589.21"/><circle cx="452.13" cy="130" r="8" fill="#2158a1" stroke="#fff" stroke-width="2"/><text x="934" y="136" text-anchor="end">-0.033 [-0.486, 0.424]</text>
+<text x="26" y="182" font-weight="bold">Index  /  Band</text><path stroke="#2158a1" stroke-width="4" d="M463.49 176H688.90"/><circle cx="576.50" cy="176" r="8" fill="#2158a1" stroke="#fff" stroke-width="2"/><text x="934" y="182" text-anchor="end">0.382 [0.005, 0.756]</text>
+<text x="26" y="228" font-weight="bold">SPY  /  Z-score</text><path stroke="#007168" stroke-width="4" d="M232.84 222H475.68"/><circle cx="393.66" cy="222" r="8" fill="#007168" stroke="#fff" stroke-width="2"/><text x="934" y="228" text-anchor="end">-0.228 [-0.764, 0.046]</text>
+<text x="26" y="274" font-weight="bold">SPY  /  Band</text><path stroke="#007168" stroke-width="4" d="M236.14 268H515.32"/><circle cx="360.67" cy="268" r="8" fill="#007168" stroke="#fff" stroke-width="2"/><text x="934" y="274" text-anchor="end">-0.338 [-0.753, 0.178]</text>
+</g></svg>

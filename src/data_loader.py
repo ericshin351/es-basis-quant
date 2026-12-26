@@ -1,4 +1,10 @@
-"""Daily research data. XNYS sessions proxy the equity settlement calendar."""
+"""Build the aligned daily snapshot for the pricing and execution models.
+
+XNYS sessions proxy the US equity settlement calendar. Compute expiry from
+that calendar independently of missing quotes and the sample end. Retain rate
+value dates so the conservative publication lag can be audited. Keep SPY cash
+distributions separate from the trailing dividend estimate used in pricing.
+"""
 
 from __future__ import annotations
 

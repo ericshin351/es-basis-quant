@@ -1,4 +1,10 @@
-"""Daily basis simulations. Lag zero is a diagnostic only."""
+"""Simulate a cash leg hedged with E-mini S&P 500 futures.
+
+First set direction from eligible closes. Then apply latency and mandatory exits
+before sizing orders. A fill at close t earns price changes from t to t+1.
+Each leg pays half the configured pair cost on its own change in notional.
+Lag zero deliberately reuses the signal close and is a diagnostic only.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +15,9 @@ import numpy as np
 import pandas as pd
 
 from src.pricing import PricingConfig, compute_pricing_metrics
+
+REBALANCE_MODES = ("fixed", "daily", "threshold")
+ES_MULTIPLIER = 50.0
 
 
 @dataclass(frozen=True)
@@ -38,6 +47,8 @@ class BacktestConfig:
     execution_lag_days: int = (
         1  # 1 = next-day close execution; 0 = same-day MOC execution
     )
+    rebalance_mode: Literal["fixed", "daily", "threshold"] = "fixed"
+    rebalance_threshold: float = 0.05
     flatten_days_before_expiry: int = (
         2  # Force flat N trading days prior to SOQ settlement
     )
@@ -116,6 +127,61 @@ def _generate_target_positions(
     return pd.Series(targets, index=priced_df.index, name="target_position")
 
 
+def _size_hedge(priced, position, spot, config):
+    """Choose both legs at entry, then decide when to replace the pair.
+
+    With signal-time fair value H, multiplier M and capital C, target contracts
+    are N = position * C / (M * H). Offset them with -N*M*H / cash_price
+    shares. Integer rounding is applied to contracts before computing shares.
+    Drift compares the last executed quantity with C at the signal-time price.
+    """
+    if config.rebalance_mode not in REBALANCE_MODES:
+        raise ValueError("Unknown rebalance mode")
+    if not 0 < config.rebalance_threshold < 1:
+        raise ValueError("Rebalance threshold must lie between zero and one")
+    reference = priced.fair_futures if config.tailed else priced.spot_close
+    unit_value = ES_MULTIPLIER * reference.shift(config.execution_lag_days)
+    cash_price = spot.shift(config.execution_lag_days)
+    active = position.ne(0)
+    if (
+        active
+        & (
+            ~np.isfinite(unit_value)
+            | (unit_value <= 0)
+            | ~np.isfinite(cash_price)
+            | (cash_price <= 0)
+        )
+    ).any():
+        raise ValueError("Missing or invalid signal price")
+    target = position * config.capital / unit_value
+    if config.integer_contracts:
+        target = target.round()
+    contracts = target.where(active, 0.0)
+    shares = (-contracts * unit_value / cash_price).where(active, 0.0)
+    if config.integer_contracts and config.spot_leg == "spy":
+        shares = shares.round()
+
+    if config.rebalance_mode != "daily":
+        # Always honour exits and new entries. Carry quantities between updates.
+        update = position.ne(position.shift(fill_value=0)).to_numpy(copy=True)
+        update[0] = True
+        if config.rebalance_mode == "threshold":
+            previous = 0.0
+            for row, (direction, value, desired) in enumerate(
+                zip(position, unit_value, contracts)
+            ):
+                if direction and not update[row]:
+                    drift = abs(abs(previous) * value - config.capital) / config.capital
+                    update[row] = drift > config.rebalance_threshold
+                if update[row]:
+                    previous = desired
+        contracts = contracts.where(update).ffill()
+        shares = shares.where(update).ffill()
+    if contracts[active].eq(0).any():
+        raise ValueError("Insufficient capital for ES")
+    return contracts, shares
+
+
 def run_backtest(
     priced_df: pd.DataFrame,
     config: BacktestConfig = BacktestConfig(),
@@ -178,17 +244,11 @@ def run_backtest(
     ]
     fut = bt.futures_close
     cap = config.capital
-    # Fixed reference notional. Size orders with the last available signal close.
-    hedge_price = (bt.fair_futures if config.tailed else bt.spot_close).shift(lag)
-    units = cap / (50 * hedge_price)
-    if config.integer_contracts:
-        units = units.round()
-        if (units[pos != 0] < 1).any():
-            raise ValueError("Insufficient capital for ES")
-    contracts = (pos * units).where(pos != 0, 0.0)
-    shares = (-contracts * 50 * hedge_price / spot.shift(lag)).where(pos != 0, 0.0)
-    if config.integer_contracts and config.spot_leg == "spy":
-        shares = shares.round()
+    contracts, shares = _size_hedge(bt, pos, spot, config)
+    continuing = pos.ne(0) & pos.eq(held)
+    bt["resized"] = continuing & (
+        contracts.ne(contracts.shift()) | shares.ne(shares.shift())
+    )
     bt["contracts"] = contracts
     bt["shares"] = shares
     dt = bt.index.to_series().diff().dt.days.fillna(0) / 365
@@ -200,12 +260,12 @@ def run_backtest(
     carry = spot.shift() * np.expm1((rate.shift() + spread) * dt)
     gross = (
         shares.shift() * (spot.diff() + div - carry)
-        + contracts.shift() * 50 * fut.diff()
+        + contracts.shift() * ES_MULTIPLIER * fut.diff()
     ) / cap
     bt["gross_return"] = gross.where(held != 0, 0.0)
     bt["spot_turnover"] = (shares - shares.shift(fill_value=0)).abs() * spot / cap
     bt["es_turnover"] = (
-        (contracts - contracts.shift(fill_value=0)).abs() * 50 * fut / cap
+        (contracts - contracts.shift(fill_value=0)).abs() * ES_MULTIPLIER * fut / cap
     )
     bt["turnover_units"] = (bt.spot_turnover + bt.es_turnover) / 2
     bt["cost_drag"] = bt.turnover_units * config.one_way_cost_bps * 1e-4
@@ -286,6 +346,8 @@ def compute_performance_summary(bt_df: pd.DataFrame) -> Dict[str, float]:
     return {
         "trading_days": float(n_days),
         "num_trades": float(n_trades),
+        "resize_days": int(bt_df.resized.sum()),
+        "resize_cost_bps": float(bt_df.loc[bt_df.resized, "cost_drag"].sum() * 1e4),
         "time_in_market_pct": time_in_market_pct,
         "avg_holding_days": avg_hold_days,
         "win_rate_pct": win_rate_pct,

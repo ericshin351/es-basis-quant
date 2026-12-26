@@ -1,4 +1,11 @@
-"""Cost of carry with configurable funding proxies and asymmetric bands."""
+"""Price the equity index future and form signals from eligible daily closes.
+
+For annual continuous financing r, dividend yield q and years to expiry T,
+fair value F* = S exp((r - q) T). Inverting the observed F yields implied
+financing q + log(F/S)/T. Exclude the final week from that inversion because
+division by small T magnifies price noise. The rolling signal standardizes
+10,000 (F - F*) / S using eligible observations through the signal date.
+"""
 
 from __future__ import annotations
 
