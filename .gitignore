@@ -16,6 +16,10 @@ data/raw/*.csv
 data/raw/*.parquet
 data/processed/*.parquet
 
+# Daily backtest ledgers (generated locally via `python -m src.research` and uploaded in CI artifacts)
+results/index_*.csv
+results/spy_*.csv
+
 # OS & Editor files
 .DS_Store
 .vscode/

@@ -16,6 +16,7 @@ def test_streamlit_dashboard_renders_without_error():
     at.selectbox[1].select("no_arbitrage_band")
     at.selectbox[2].select("index")
     at.selectbox[3].select("pricing")
+    at.selectbox[4].select("threshold")
     at.radio[0].set_value(0)
     at.run()
     assert not at.exception

@@ -131,6 +131,20 @@ def main() -> None:
         )
         spot_leg = st.selectbox("Cash leg", ["spy", "index"])
         funding = st.selectbox("Financing rate", ["sofr", "tbill", "pricing"])
+        rebalance_mode = st.selectbox(
+            "Position Rebalancing Policy",
+            options=["fixed", "threshold", "daily"],
+            format_func=lambda m: (
+                "Fixed at Entry (Lock units until exit)"
+                if m == "fixed"
+                else (
+                    "Threshold (Rebalance on >=2% notional drift)"
+                    if m == "threshold"
+                    else "Daily Dynamic (Resize every session)"
+                )
+            ),
+            index=0,
+        )
         integer = st.checkbox(
             "Whole ES contracts ($10m reference notional)", value=True
         )
@@ -197,6 +211,7 @@ def main() -> None:
         spot_leg=spot_leg,
         funding=funding,
         integer_contracts=integer,
+        rebalance_mode=rebalance_mode,
         strategy_mode=strategy_mode,
         z_entry=z_entry,
         z_exit=z_exit,
