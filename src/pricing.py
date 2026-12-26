@@ -1,22 +1,4 @@
-"""
-Cost-of-Carry Fair-Value, Implied Equity Repo & No-Arbitrage Bounds Engine.
-
-Theoretical foundation (McDonald, Derivatives Markets, Ch. 5):
-- Frictionless theoretical futures price:
-      F^*_{t,T} = S_t * exp((r_t - delta_t) * tau_t)
-  where tau_t = (T - t) / 365 is annualized time-to-maturity, r_t is the continuous
-  risk-free / OIS financing rate (SOFR or 3M T-Bill), and delta_t is the causal
-  continuous dividend yield.
-- Market Implied Equity Repo Rate (for tau_t >= min_days / 365):
-      r_implied,t = delta_t + (1 / tau_t) * ln(F_t / S_t)
-- Implied Financing Spread:
-      spread_t = r_implied,t - r_SOFR,t
-  Captures institutional demand for synthetic equity leverage and prime-broker
-  balance-sheet (SLR / Basel III) intermediation costs.
-- Transaction-Cost & Asymmetric-Funding No-Arbitrage Bounds:
-      F^+_t = S_t * (1 + c) * exp((r_t + s_borrow - delta_t) * tau_t)
-      F^-_t = S_t * (1 - c) * exp((r_t - s_lend   - delta_t) * tau_t)
-"""
+"""Cost of carry with configurable funding proxies and asymmetric bands."""
 
 from __future__ import annotations
 
@@ -31,12 +13,19 @@ import pandas as pd
 class PricingConfig:
     """Configuration parameters for ES futures fair-value and no-arbitrage bounds."""
 
-    rate_benchmark: Literal["sofr", "tbill"] = "sofr"
-    roundtrip_cost_bps: float = 4.0       # Round-trip execution + bid-ask cost (bps of spot)
-    borrow_spread_bps: float = 40.0       # Cash borrowing spread over benchmark rate (bps p.a.)
-    lend_spread_bps: float = 20.0         # Short-proceeds lending haircut below benchmark (bps p.a.)
-    min_days_for_implied_repo: int = 7    # Avoid 1/tau noise explosion in final week before expiry
-    zscore_window: int = 40               # Causal rolling window (trading days) for regime Z-score
+    rate_benchmark: Literal["sofr", "tbill", "term_proxy", "ois"] = "sofr"
+    roundtrip_cost_bps: float = 4.0  # Round-trip execution + bid-ask cost (bps of spot)
+    borrow_spread_bps: float = (
+        40.0  # Cash borrowing spread over benchmark rate (bps p.a.)
+    )
+    lend_spread_bps: float = (
+        20.0  # Short-proceeds lending haircut below benchmark (bps p.a.)
+    )
+    min_days_for_implied_repo: int = (
+        7  # Avoid 1/tau noise explosion in final week before expiry
+    )
+    exclude_early: bool = True
+    zscore_window: int = 40  # Causal rolling window (trading days) for regime Z-score
 
 
 def compute_pricing_metrics(
@@ -47,12 +36,22 @@ def compute_pricing_metrics(
     Enrich the cleaned daily dataset with theoretical fair value, mispricing,
     implied repo rate, financing spreads, no-arbitrage bounds, and causal rolling Z-scores.
     """
+    if config.zscore_window < 2:
+        raise ValueError("Invalid window")
     out = df.copy()
+    out["excluded_early"] = out.get("early_close", False) & config.exclude_early
 
     if config.rate_benchmark == "sofr":
         r_bench = out["r_sofr_cont"]
     elif config.rate_benchmark == "tbill":
         r_bench = out["r_tbill_cont"]
+    elif config.rate_benchmark == "term_proxy":
+        weight = (out.days_to_expiry / 91).clip(0, 1)
+        r_bench = (1 - weight) * out.r_sofr_cont + weight * out.r_tbill_cont
+    elif config.rate_benchmark == "ois":
+        r_bench = out["ois_cont"]
+        if not np.isfinite(r_bench).all():
+            raise ValueError("Missing OIS")
     else:
         raise ValueError(f"Unsupported rate_benchmark: {config.rate_benchmark}")
 
@@ -60,7 +59,7 @@ def compute_pricing_metrics(
     spot = out["spot_close"]
     fut = out["futures_close"]
     div_y = out["div_yield_cont"]
-    soq_mask = out["is_soq_settlement"].astype(bool)
+    soq_mask = out["is_soq_settlement"].astype(bool) | out.excluded_early
 
     # 1. Frictionless Cost-of-Carry Fair Value
     out["benchmark_rate_cont"] = r_bench
@@ -80,8 +79,12 @@ def compute_pricing_metrics(
     out["arb_upper_bound"] = spot * (1.0 + c_prop) * np.exp((r_borrow - div_y) * tau)
     out["arb_lower_bound"] = spot * (1.0 - c_prop) * np.exp((r_lend - div_y) * tau)
 
-    out["arb_upper_band_bps"] = ((out["arb_upper_bound"] - out["fair_futures"]) / spot) * 1e4
-    out["arb_lower_band_bps"] = ((out["arb_lower_bound"] - out["fair_futures"]) / spot) * 1e4
+    out["arb_upper_band_bps"] = (
+        (out["arb_upper_bound"] - out["fair_futures"]) / spot
+    ) * 1e4
+    out["arb_lower_band_bps"] = (
+        (out["arb_lower_bound"] - out["fair_futures"]) / spot
+    ) * 1e4
 
     # Arbitrage breach indicator on synchronous days:
     # -1 -> Futures > F^+ (Overpriced futures: Short Futures / Long Spot Cash-and-Carry)
@@ -95,7 +98,9 @@ def compute_pricing_metrics(
     out["inside_no_arb_band"] = np.where(valid_sync, breach == 0, np.nan)
 
     # 3. Implied Equity Repo Rate & Financing Spreads (masked when days_to_expiry < min_days or SOQ)
-    repo_valid = valid_sync & (out["days_to_expiry"] >= config.min_days_for_implied_repo)
+    repo_valid = valid_sync & (
+        out["days_to_expiry"] >= config.min_days_for_implied_repo
+    )
     safe_tau = tau.where(repo_valid, np.nan)
     implied_repo = div_y + (np.log(fut / spot) / safe_tau)
 
@@ -106,8 +111,12 @@ def compute_pricing_metrics(
     # 4. Strictly Causal Rolling Z-Score of Mispricing (adapts to shifting dealer funding regimes)
     # Computed over synchronous observations only, then aligned back to full index
     sync_m = out.loc[valid_sync, "mispricing_bps"]
-    roll_mean = sync_m.rolling(window=config.zscore_window, min_periods=max(15, config.zscore_window // 2)).mean()
-    roll_std = sync_m.rolling(window=config.zscore_window, min_periods=max(15, config.zscore_window // 2)).std()
+    roll_mean = sync_m.rolling(
+        window=config.zscore_window, min_periods=config.zscore_window
+    ).mean()
+    roll_std = sync_m.rolling(
+        window=config.zscore_window, min_periods=config.zscore_window
+    ).std()
     sync_z = (sync_m - roll_mean) / roll_std.replace(0.0, np.nan)
 
     out["mispricing_roll_mean_bps"] = roll_mean.reindex(out.index).ffill()
@@ -122,7 +131,7 @@ def summarize_pricing_by_year(priced_df: pd.DataFrame) -> pd.DataFrame:
     Produce an annual institutional summary table across 2022–2026 covering
     Spot, Basis, SOFR, Implied Repo Rate, Financing Spread, Mispricing, and No-Arb Band adherence.
     """
-    sync = priced_df[~priced_df["is_soq_settlement"]].copy()
+    sync = priced_df[priced_df.mispricing_bps.notna()].copy()
     grouped = sync.groupby(sync.index.year)
 
     summary = pd.DataFrame(
@@ -142,3 +151,28 @@ def summarize_pricing_by_year(priced_df: pd.DataFrame) -> pd.DataFrame:
     )
     summary.index.name = "year"
     return summary
+
+
+def attach_ois(df, curve):
+    """Continuous decimal zero rates, columns in days, index = availability date."""
+    curve = curve.sort_index()
+    curve.columns = curve.columns.astype(int)
+    curve = curve.sort_index(axis=1)
+    if (
+        curve.columns.has_duplicates
+        or curve.index.has_duplicates
+        or not np.isfinite(curve).all().all()
+    ):
+        raise ValueError("Invalid curve")
+    idx = curve.index.searchsorted(df.index, side="left") - 1
+    if (idx < 0).any() or ((df.index - curve.index[idx]).days > 7).any():
+        raise ValueError("Missing or stale OIS")
+    tenor = df.days_to_expiry.clip(lower=1)
+    if not tenor.between(curve.columns.min(), curve.columns.max()).all():
+        raise ValueError("Insufficient tenor coverage")
+    return df.assign(
+        ois_cont=[
+            np.interp(t, curve.columns, row)
+            for t, row in zip(tenor, curve.to_numpy()[idx])
+        ]
+    )

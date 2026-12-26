@@ -1,89 +1,30 @@
-# Quantitative Research Memo: S&P 500 E-mini Futures Implied Financing Regimes, Microstructure Pitfalls & Basis Arbitrage (2022–2026)
+# ES basis, funding proxies and the cost of delayed execution
 
-**Desk:** Equity Derivatives / Delta-One Quantitative Research  
-**Sample:** January 3, 2022 – December 24, 2026 ($N = 1,250$ trading days; $1,230$ synchronous 4:00 p.m. ET settlements across 20 CME quarterly contract cycles)  
-**Instruments:** CME E-mini S&P 500 Futures (`ES=F`), S&P 500 Cash Index (`^GSPC`), SPDR S&P 500 ETF (`SPY`), Overnight `SOFR`, and 3-Month US Treasury Yield (`DGS3MO`)
+## What the observations support
 
----
+With a one-session delay and 1 bp per one-way pair trade, the theoretical index band earned 0.164% annualized. Switching to SPY and whole contracts produced −0.275%. The corresponding Z-score returns were −0.018% and −0.202%. See the [full estimates](../results/checks.csv) and [daily band ledger](../results/spy_no_arbitrage_band.csv). These are simulated excess returns. No daily observation establishes a riskless trade.
 
-## 1. Executive Summary
+The SPY band lost 1.089% on April 10, 2025 alone. On April 9 SPY closed at 548.62 and the index at 5,456.90. Their next daily changes diverged substantially. We retained those observations. Daily data alone cannot distinguish tracking differences, quote timing and execution effects. All 20 observed SPY ex-dates coincide with excluded settlement days, so the baseline earns no SPY distributions. The distribution accounting is tested separately with a synthetic cash flow.
 
-1. **Persistent Positive Equity Financing Spread Over SOFR:** Empirically, S&P 500 E-mini futures do not price off bare Treasury yields or flat `SOFR`. Across 2022–2026, the market-implied equity repo rate averaged **`SOFR + 40.4 bps`**, cycling dynamically with institutional demand for synthetic equity leverage and prime-broker balance-sheet constraints—from **`+12.6 bps`** during the 2022 bear market to **`+67.3 bps`** during the 2024 leveraged-long equity rally.
-2. **Microstructure Trap Elimination (9:30 a.m. SOQ vs. 4:00 p.m. Cash Close):** Naive daily basis studies on continuous `ES=F` suffer severe look-ahead contamination on quarterly expiration days because `ES` settles at **9:30 a.m. ET** via the Special Opening Quotation (`SOQ`, identifiable by sub-0.25-tick prints), whereas `^GSPC` closes 6.5 hours later at **4:00 p.m. ET** (creating illusory $\pm 90$ index-point gaps). Removing all 20 SOQ dates (including holiday-shifted settlements such as **Juneteenth 2026-06-18**) yields clean synchronous pricing errors with standard deviation **$6.24\text{ bps}$**.
-3. **Latency & Transaction-Cost Boundary of Arbitrage:** Mispricing deviations exhibit fast mean reversion around the prevailing dealer funding regime ($\text{AR}(1) \approx 0.74$, half-life $\approx 2.3$ trading days). Using a **tailed futures hedge** ($h_t = S_t / F_t^*$), synchronous 4:00 p.m. MOC execution (`lag = 0`) achieves a **Gross Sharpe of `2.33`** and **Net Sharpe of `1.75–2.05`** at institutional execution costs (`0.5–1.0 bps` one-way, max unlevered drawdown `-0.20%`). However, a **24-hour execution delay (`lag = 1`)** erodes ~70% of gross alpha (`Gross Sharpe 0.66`, `Net Sharpe 0.02` at `1.0 bp`), and retail-scale slippage (`3–5 bps`) turns net returns negative—quantitatively confirming market efficiency within institutional transaction-cost bounds.
+## Information and pricing
 
----
+- Inputs are unadjusted Yahoo Finance closes for ES=F, ^GSPC and SPY, SPY actions, and the [SOFR](https://fred.stlouisfed.org/series/SOFR) and [DGS3MO](https://fred.stlouisfed.org/series/DGS3MO) series. VIX is for display. Revisions can enter historical downloads.
+- The loader uses the observation before the latest nonmissing rate date on or before each equity session. This approximates next-business-day availability and can be conservative at the feed boundary. See the [New York Fed publication convention](https://www.newyorkfed.org/markets/reference-rates/additional-information-about-reference-rates). The value dates are stored and stale inputs rejected. Actual intraday publication timestamps and vintage data remain unverified.
+- Assume the Yahoo front contract changes after quarterly settlement. XNYS sessions proxy the settlement calendar. Expiry is the third Friday or preceding session. Check the vendor mapping against contract-specific data before trading. The snapshot excludes 20 settlement days and 11 early closes from pricing signals. The strategy exits before early closes. The include_early comparison relaxes that rule.
+- With maturity T in years, fair value is S exp((r−q)T). The dividend estimate q is log(1 + trailing 365-day SPY distributions / SPY close + 0.000945). Implied financing is q + log(F/S)/T for at least seven calendar days remaining. A spread over overnight rates can reflect the yield curve, dividend forecasting and market frictions. These data do not establish dealer constraints as the cause.
+- Default r is a flat SOFR proxy. The term_proxy scenario linearly blends overnight SOFR and three-month Treasury rates over 91 days. This mixes instruments. To evaluate genuine OIS inputs, supply data/ois.csv with availability dates in the first column, integer tenor days as headers spanning 1 to 100 or more, and continuously compounded annual decimal zero rates. The research command interpolates prior available curves and rejects stale or incomplete coverage. No historical OIS curve is bundled. The default cash funding input is SOFR plus 40 bp for borrowing or less 20 bp for lending. It can be selected independently.
 
-## 2. Theoretical Framework & Hedge Engineering
+## Execution and attribution
 
-### 2.1 Cost-of-Carry, Implied Equity Repo & No-Arbitrage Channel
+Z uses 40 eligible observations including the signal close. Enter short basis above 1.5 and exit at or below 0.25. Enter long basis below −1.5 and exit at or above −0.25. Overshoots count. The band rule enters above S(1+c) exp((r+0.004−q)T) or below S(1−c) exp((r−0.002−q)T), with c = 4 bp as a fixed round-trip signal buffer. Exit on crossing fair value. Execution costs are varied independently to isolate cost sensitivity.
 
-Under continuous compounding (McDonald, *Derivatives Markets*, Ch. 5), the frictionless fair value of an equity index futures contract maturing at $T$ ($\tau_t = (T - t)/365$) is:
+Orders use signal-time prices. Flatten at least two trading sessions before expiry and liquidate at the sample end. No roll return is earned. The SPY simulation sizes whole [ES contracts](https://www.cmegroup.com/markets/equities/sp/e-mini-sandp500/specs.html) using $10 million divided by 50 times fair value, rounded to the nearest contract. Match shares to the resulting hedge notional. The index case uses fractional units. The untailed comparison substitutes the spot index for fair value in sizing.
 
-$$F_{t,T}^* = S_t e^{(r_t - \delta_t)\tau_t}$$
+Daily P&L includes futures variation, cash price change, ex-date SPY distributions or modeled index accrual, and financing over calendar days. Costs apply to absolute changes in shares and contracts at execution prices, including resizing and liquidation. Daily returns divide by fixed reference notional and are compounded into a normalized performance index. Drawdown starts at one. Sortino uses zero as the target and all days in the denominator. Actual borrow availability, payment delays, collateral, market impact, margin calls and intraday spread data remain outside the model.
 
-where $r_t$ is the continuous overnight secured benchmark rate (`SOFR`) and $\delta_t$ is the strictly causal continuous dividend yield (constructed from trailing 365-day realized `SPY` cash distributions plus `SPY`'s `9.45 bps` expense ratio). Inverting observed synchronous market prices for $\tau_t \ge 7/365$ yields the **Implied Equity Repo Rate** and **Implied Financing Spread**:
+## Diagnostics and limitations
 
-$$r_{\text{implied}, t} = \delta_t + \frac{1}{\tau_t}\ln\!\left(\frac{F_t}{S_t}\right), \qquad s_{\text{implied}, t} = r_{\text{implied}, t} - r_{\text{SOFR}, t}$$
-
-Incorporating round-trip execution cost $c$ (bid-ask half-spreads plus commissions) and asymmetric cash intermediation spreads ($r_{b,t} = r_t + s_{\text{borrow}}$ for borrowing cash to finance long equities; $r_{l,t} = r_t - s_{\text{lend}}$ earned on short equity proceeds), the **No-Arbitrage Bounds** are:
-
-$$F_t^+ = S_t (1 + c) e^{(r_{b,t} - \delta_t)\tau_t}, \qquad F_t^- = S_t (1 - c) e^{(r_{l,t} - \delta_t)\tau_t}$$
-
-### 2.2 Tailing the Futures Hedge
-
-Because CME futures variation margin is settled daily in cash, holding an untailed $1:1$ unit hedge when $F_t^* > S_t$ over-hedges spot movements by $(e^{(r_t-\delta_t)\tau_t} - 1) \approx 1\%$, leaking negative equity beta during multi-year bull markets. Applying **Tailing the Hedge**:
-
-$$h_{t-1} = \frac{S_{t-1}}{F_{t-1}^*} = e^{-(r_{t-1} - \delta_{t-1})\tau_{t-1}}$$
-
-neutralizes spot-beta leakage to $< 0.005\%$ across multi-hundred-point index rallies. Over each single-contract interval $[t-1, t]$ ($\Delta t = (t - t_{-1})/365$), the self-financing dollar-neutral excess returns per $\$1$ of spot notional are:
-
-- **Cash-and-Carry (Short Basis, $p_t = -1$):**
-  $$r_{\text{gross}, t}^{(-1)} = \left(\frac{S_t - S_{t-1}}{S_{t-1}} + \delta_{t-1}\Delta t - r_{b,t-1}\Delta t\right) - h_{t-1}\frac{F_t - F_{t-1}}{S_{t-1}}$$
-- **Reverse Cash-and-Carry (Long Basis, $p_t = +1$):**
-  $$r_{\text{gross}, t}^{(+1)} = h_{t-1}\frac{F_t - F_{t-1}}{S_{t-1}} - \left(\frac{S_t - S_{t-1}}{S_{t-1}} + \delta_{t-1}\Delta t\right) + r_{l,t-1}\Delta t$$
-
-All positions are flattened at least 2 trading days ahead of quarterly SOQ settlement, guaranteeing zero roll-gap or asynchronous timestamp contamination.
-
----
-
-## 3. Empirical Findings (2022–2026)
-
-### 3.1 Macro Interest-Rate & Equity Financing Spread Regimes
-
-| Year | Sync Days | Mean Spot | Mean Basis (pts) | SOFR (%) | 3M T-Bill (%) | Div. Yield (%) | Implied Repo (%) | **Spread vs. SOFR (bps)** | Days Inside No-Arb Band* |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **2022** | 247 | 4,100.66 | +1.53 | 1.67% | 2.09% | 1.55% | 1.78% | **+12.60** | 83.40% |
-| **2023** | 246 | 4,282.26 | +19.87 | 5.08% | 5.25% | 1.60% | 5.39% | **+31.23** | 84.15% |
-| **2024** | 248 | 5,426.21 | +30.14 | 5.22% | 5.15% | 1.34% | 5.90% | **+67.30** | 61.69% |
-| **2025** | 246 | 6,215.78 | +26.22 | 4.30% | 4.18% | 1.25% | 4.69% | **+38.08** | 89.43% |
-| **2026** | 243 | 7,297.79 | +28.46 | 3.78% | 3.89% | 1.12% | 4.30% | **+52.74** | 69.96% |
-
-*\*Evaluated under institutional baseline frictions: $s_{\text{borrow}} = 40\text{ bps}$, $s_{\text{lend}} = 20\text{ bps}$, round-trip execution cost $c = 4\text{ bps}$.*
-
-**Economic Interpretation:**
-- **Early 2022 Backwardation to Hiking Regime:** In Q1 2022 (`SOFR ≈ 0.05% < 1.35%` dividend yield), net carry $r - \delta$ was negative, producing negative equilibrium basis down to `-12.13` pts. During aggressive Fed tightening, `3M T-Bills` led overnight `SOFR`, and bearish equity positioning compressed the implied repo spread to just `+12.6 bps` over `SOFR` (`-28.3 bps` below `3M T-Bills`).
-- **2024 Synthetic Leverage Squeeze:** As asset managers accumulated long `ES` exposure during the 2024 bull rally, dealer balance-sheet capacity (constrained by Basel III / SLR capital charges) tightened, pushing `ES` implied repo to **`5.90%` (`SOFR + 67.3 bps`)**. Roughly `38%` of trading days breached the `+40 bps` baseline borrow band, creating sustained cash-and-carry harvesting opportunities for multi-strategy hedge funds with low-cost prime financing.
-
-### 3.2 Strategy Backtest & Latency-Cost Decay Matrix
-
-Evaluating the **40-Day Causal Rolling Z-Score Mean-Reversion Strategy** (`|Z| > 1.5` entry, `|Z| <= 0.25` exit, $s_{\text{borrow}} = 40\text{ bps}$, $s_{\text{lend}} = 20\text{ bps}$, 62 round-trip trades over 5 years):
-
-| Execution Latency | One-Way Cost (bps) | Unlevered Net Ann. Return | Unlevered Ann. Vol | **Net Sharpe Ratio** | Unlevered Max Drawdown | Economic Regime |
-| :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **0-Day (4:00 p.m. MOC)** | `0.0` | +0.93% | 0.40% | **2.33** | -0.19% | Frictionless theoretical upper bound |
-| **0-Day (4:00 p.m. MOC)** | `0.5` | +0.81% | 0.39% | **2.05** | -0.19% | HFT / internal market-maker desk |
-| **0-Day (4:00 p.m. MOC)** | `1.0` | +0.68% | 0.39% | **1.75** | -0.20% | Institutional Delta-One / index-arb desk |
-| **0-Day (4:00 p.m. MOC)** | `2.0` | +0.43% | 0.38% | **1.13** | -0.22% | Mid-tier institutional execution |
-| **0-Day (4:00 p.m. MOC)** | `5.0` | -0.32% | 0.40% | **-0.80** | -1.62% | Retail ETF/futures spread drag (unprofitable) |
-| **1-Day (Next Close)** | `0.0` | +0.26% | 0.39% | **0.66** | -0.34% | ~70% of mispricing arbitraged overnight |
-| **1-Day (Next Close)** | `1.0` | +0.01% | 0.41% | **0.02** | -0.87% | Arbitrage fully priced out after 24h + 1 bp cost |
-
-*(Note: By contrast, the lower-turnover **Structural No-Arbitrage Band** strategy—51 trades, 12.8-day average hold, 66.7% win rate—retains a **Net Sharpe of `0.37`** and **`-0.25%` max drawdown** even under a 1-day execution delay at `1.0 bp` cost, as multi-week dealer balance-sheet squeezes persist longer than transient daily noise.)*
-
----
-
-## 4. Practical Implications for Institutional & Quantitative Practitioners
-
-1. **For Long-Only Asset Managers (Cash Equitization & Roll Budgeting):** Never benchmark synthetic `ES` futures exposure against `T-Bills` or flat `SOFR`. Budget **`SOFR + 40 to 70 bps`** in bull markets; when implied repo exceeds `SOFR + 65 bps` (as in 2024), physical ETF/basket replication (`SPY`/`IVV`, especially if enhanced by securities-lending revenue) outperforms rolling long `ES` futures.
-2. **For Quantitative Traders:** Daily `ES` basis arbitrage is governed strictly by **execution synchronicity** and **balance-sheet funding cost**. Retail traders cannot harvest daily S&P 500 cash-and-carry directly due to `3–5 bps` execution drag and margin financing spreads, **but the exact mathematical pipeline built here (causal carry + tailed hedge + rolling regime Z-score + cost-aware execution simulator) transfers directly to less intermediated markets**, such as crypto perpetual/quarterly futures basis and cross-exchange funding-rate arbitrage where funding spreads routinely reach `10%–30%` annualized.
+- [AR estimates](../results/ar.csv) use adjacent eligible observations within the same contract. The pooled coefficient is 0.763, implying a model half-life of 2.56 sessions. Strong residual autocorrelation weakens that interpretation. The pooled Ljung–Box check concatenates eligible residuals. [ADF tests](../results/adf.csv) are exploratory short-sample diagnostics by contract.
+- Sharpe uses 252 days. Percentile intervals use 2,000 circular 20-session block resamples with seed 351. HAC mean tests and daily market beta regressions use ten lags. The beta comparison includes flat days. No fixed neutrality bound is assumed.
+- [Parameter tests](../results/parameters.csv) cross windows of 20, 40 and 60 sessions with entries of 1.25, 1.5 and 1.75. PSR and nine-trial deflation are illustrative IID approximations. Correlated trials and serial dependence limit their interpretation.
+- [Walk-forward results](../results/walk.csv) start each year flat with historical indicator warm-up. The expanding rule selects the best net training Sharpe using only complete preceding years starting in 2022. The selected SPY Z-score Sharpes for 2024, 2025 and 2026 were 0.25, −1.16 and −0.66. The research design had already seen the sample. Independent prospective validation requires new observations.

@@ -15,12 +15,17 @@ import streamlit as st
 
 from src.backtest import (
     BacktestConfig,
+    equity,
     compute_performance_summary,
     run_backtest,
     run_cost_and_lag_sensitivity,
 )
 from src.data_loader import build_dataset, load_processed_dataset
-from src.pricing import PricingConfig, compute_pricing_metrics, summarize_pricing_by_year
+from src.pricing import (
+    PricingConfig,
+    compute_pricing_metrics,
+    summarize_pricing_by_year,
+)
 
 st.set_page_config(
     page_title="ES Basis Quant | S&P 500 Futures Pricing & Arbitrage Engine",
@@ -34,17 +39,19 @@ def get_base_dataset() -> pd.DataFrame:
 
 
 def main() -> None:
-    st.title("ES Basis Quant: S&P 500 E-mini Fair-Value, Implied Repo & Arbitrage Engine")
+    st.title(
+        "ES Basis Quant: S&P 500 E-mini Fair-Value, Implied Repo & Arbitrage Engine"
+    )
     st.caption(
         "Empirical cost-of-carry pricing, implied equity financing spreads (vs. SOFR & 3M T-Bills), "
-        "transaction-cost-adjusted no-arbitrage bounds, and tailed basis arbitrage backtesting (2022–2026)."
+        "transaction-cost-adjusted no-arbitrage bounds, and tailed basis arbitrage backtesting."
     )
 
     # ---------------- Sidebar Controls ----------------
     with st.sidebar:
         st.header("Model & Friction Parameters")
 
-        if st.button("Refresh Live Data (Yahoo & FRED)", use_container_width=True):
+        if st.button("Refresh Live Data (Yahoo & FRED)", width="stretch"):
             with st.spinner("Downloading latest ^GSPC, ES=F, SPY, DGS3MO & SOFR..."):
                 build_dataset(save_files=True)
                 st.cache_data.clear()
@@ -68,8 +75,16 @@ def main() -> None:
         st.subheader("1. Pricing & No-Arbitrage Bounds")
         rate_benchmark = st.selectbox(
             "Risk-Free / OIS Benchmark",
-            options=["sofr", "tbill"],
-            format_func=lambda x: "SOFR (Overnight Secured Financing)" if x == "sofr" else "3M Treasury Bill (DGS3MO)",
+            options=["sofr", "tbill", "term_proxy"],
+            format_func=lambda x: (
+                "SOFR (Overnight Secured Financing)"
+                if x == "sofr"
+                else (
+                    "3M Treasury"
+                    if x == "tbill"
+                    else "Interpolated SOFR/Treasury proxy"
+                )
+            ),
             index=0,
         )
         borrow_spread_bps = st.slider(
@@ -78,7 +93,7 @@ def main() -> None:
             max_value=100.0,
             value=40.0,
             step=5.0,
-            help="Prime-broker balance-sheet spread above SOFR required to finance long cash equities.",
+            help="Prime-broker balance-sheet spread above the chosen benchmark required to finance long cash equities.",
         )
         lend_spread_bps = st.slider(
             "Short-Proceeds Haircut below Benchmark (bps p.a.)",
@@ -114,16 +129,21 @@ def main() -> None:
             ),
             index=0,
         )
+        spot_leg = st.selectbox("Cash leg", ["spy", "index"])
+        funding = st.selectbox("Financing rate", ["sofr", "tbill", "pricing"])
+        integer = st.checkbox(
+            "Whole ES contracts ($10m reference notional)", value=True
+        )
         execution_lag_days = st.radio(
             "Execution Latency",
-            options=[0, 1],
+            options=[1, 0],
             index=0,
             format_func=lambda d: (
-                "0-Day Lag (4:00 p.m. Synchronous MOC Desk)"
+                "0-Day Lag (diagnostic only)"
                 if d == 0
-                else "1-Day Lag (Next-Day 4:00 p.m. Close)"
+                else "1-Day Lag (Next session close)"
             ),
-            help="Compare institutional synchronous MOC execution vs. a 24-hour delayed execution.",
+            help="Same-close execution uses unavailable information.",
         )
         one_way_cost_bps = st.slider(
             "Backtest One-Way Transaction Cost (bps)",
@@ -139,7 +159,9 @@ def main() -> None:
         else:
             z_entry, z_exit = 1.5, 0.25
 
-        allow_reverse = st.checkbox("Allow Reverse Cash-and-Carry (Short Spot / Long ES)", value=True)
+        allow_reverse = st.checkbox(
+            "Allow Reverse Cash-and-Carry (Short Spot / Long ES)", value=True
+        )
         notional_leverage = st.slider(
             "Display Leverage Multiplier (1x = Unlevered Cash Notional)",
             min_value=1.0,
@@ -155,6 +177,11 @@ def main() -> None:
         st.warning("Please select a date window with at least 30 trading days.")
         return
 
+    if execution_lag_days == 0:
+        st.warning("Same-close look-ahead scenario. Diagnostic only.")
+    if z_exit >= z_entry:
+        st.warning("Exit threshold must be smaller than entry.")
+        return
     pricing_cfg = PricingConfig(
         rate_benchmark=rate_benchmark,
         roundtrip_cost_bps=roundtrip_band_bps,
@@ -162,9 +189,14 @@ def main() -> None:
         lend_spread_bps=lend_spread_bps,
         zscore_window=zscore_window,
     )
-    priced_df = compute_pricing_metrics(df_slice, pricing_cfg)
+    priced_df = compute_pricing_metrics(base_df.loc[:end_dt], pricing_cfg).loc[
+        start_dt:
+    ]
 
     bt_cfg = BacktestConfig(
+        spot_leg=spot_leg,
+        funding=funding,
+        integer_contracts=integer,
         strategy_mode=strategy_mode,
         z_entry=z_entry,
         z_exit=z_exit,
@@ -183,15 +215,12 @@ def main() -> None:
         bt_display["gross_return"] = bt_df["gross_return"] * notional_leverage
         bt_display["net_return"] = bt_df["net_return"] * notional_leverage
         bt_display["cost_drag"] = bt_df["cost_drag"] * notional_leverage
-        bt_display["gross_equity"] = (1.0 + bt_display["gross_return"]).cumprod()
-        bt_display["net_equity"] = (1.0 + bt_display["net_return"]).cumprod()
-        bt_display["running_peak"] = bt_display["net_equity"].cummax()
-        bt_display["drawdown"] = (bt_display["net_equity"] / bt_display["running_peak"]) - 1.0
+        equity(bt_display)
     else:
         bt_display = bt_df
 
     perf = compute_performance_summary(bt_display)
-    sync_df = priced_df[~priced_df["is_soq_settlement"]]
+    sync_df = priced_df[priced_df.mispricing_bps.notna()]
 
     # ---------------- Top KPI Row ----------------
     c1, c2, c3, c4, c5 = st.columns(5)
@@ -206,7 +235,7 @@ def main() -> None:
     c2.metric(
         "Days Inside No-Arb Band",
         f"{pct_in_band:.1f}%",
-        help="Percentage of synchronous 4:00 p.m. observations falling within [F^-, F^+].",
+        help="Percentage of eligible daily observations falling within [F^-, F^+].",
     )
     c3.metric(
         f"Net Sharpe Ratio ({notional_leverage:.0f}x)",
@@ -236,7 +265,9 @@ def main() -> None:
 
     # === TAB 1: Fair Value Mispricing & Basis Convergence ===
     with tab1:
-        st.subheader("Mispricing Relative to Frictionless Fair Value & Dynamic No-Arbitrage Channel")
+        st.subheader(
+            "Mispricing Relative to Frictionless Fair Value & Dynamic No-Arbitrage Channel"
+        )
         fig_band = go.Figure()
         fig_band.add_trace(
             go.Scatter(
@@ -308,9 +339,11 @@ def main() -> None:
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
             margin=dict(l=40, r=20, t=40, b=30),
         )
-        st.plotly_chart(fig_band, use_container_width=True)
+        st.plotly_chart(fig_band, width="stretch")
 
-        st.subheader("Quarterly Sawtooth Basis Convergence (F - S) vs. Theoretical Carry Basis")
+        st.subheader(
+            "Quarterly Sawtooth Basis Convergence (F - S) vs. Theoretical Carry Basis"
+        )
         fig_basis = make_subplots(specs=[[{"secondary_y": True}]])
         fig_basis.add_trace(
             go.Scatter(
@@ -342,14 +375,16 @@ def main() -> None:
             ),
             secondary_y=True,
         )
-        fig_basis.update_yaxes(title_text="Basis (S&P 500 Index Points)", secondary_y=False)
+        fig_basis.update_yaxes(
+            title_text="Basis (S&P 500 Index Points)", secondary_y=False
+        )
         fig_basis.update_yaxes(title_text="SOFR Annualized Rate (%)", secondary_y=True)
         fig_basis.update_layout(
             height=390,
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
             margin=dict(l=40, r=40, t=40, b=30),
         )
-        st.plotly_chart(fig_basis, use_container_width=True)
+        st.plotly_chart(fig_basis, width="stretch")
 
     # === TAB 2: Implied Equity Repo & Macro Funding Regimes ===
     with tab2:
@@ -361,7 +396,8 @@ def main() -> None:
             fig_repo.add_trace(
                 go.Scatter(
                     x=repo_df.index,
-                    y=repo_df["implied_repo_cont"].rolling(5, min_periods=1).mean() * 100.0,
+                    y=repo_df["implied_repo_cont"].rolling(5, min_periods=1).mean()
+                    * 100.0,
                     mode="lines",
                     name="ES Implied Repo Rate (5D MA, %)",
                     line=dict(color="#636EFA", width=1.8),
@@ -388,10 +424,12 @@ def main() -> None:
             fig_repo.update_layout(
                 height=380,
                 yaxis_title="Annualized Rate (%)",
-                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+                legend=dict(
+                    orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0
+                ),
                 margin=dict(l=40, r=20, t=40, b=30),
             )
-            st.plotly_chart(fig_repo, use_container_width=True)
+            st.plotly_chart(fig_repo, width="stretch")
 
         with col_b:
             st.subheader("Annual Regime Summary")
@@ -415,19 +453,21 @@ def main() -> None:
                     "pct_inside_no_arb_band": "In-Band (%)",
                 }
             )
-            st.dataframe(display_tbl.round(2), use_container_width=True)
+            st.dataframe(display_tbl.round(2), width="stretch")
             st.info(
-                "**Dealer Balance-Sheet Insight:** In the 2022 bear market, muted demand for synthetic long "
-                "equity kept implied financing near **SOFR + 13 bps**. During the 2024 bull rally, institutional "
-                "demand for leveraged long ES futures drove implied equity repo above **SOFR + 67 bps**."
+                "Spreads include term and dividend estimation effects. These data do not identify dealer demand."
             )
 
-        st.subheader("Implied Equity Financing Spread (Implied Repo − SOFR) vs. VIX Regime")
+        st.subheader(
+            "Implied Equity Financing Spread (Implied Repo − SOFR) vs. VIX Regime"
+        )
         fig_sp = make_subplots(specs=[[{"secondary_y": True}]])
         fig_sp.add_trace(
             go.Scatter(
                 x=repo_df.index,
-                y=repo_df["financing_spread_sofr_bps"].rolling(10, min_periods=1).mean(),
+                y=repo_df["financing_spread_sofr_bps"]
+                .rolling(10, min_periods=1)
+                .mean(),
                 mode="lines",
                 name="10D Rolling Implied Financing Spread vs. SOFR (bps)",
                 line=dict(color="#636EFA", width=2.0),
@@ -445,14 +485,16 @@ def main() -> None:
             secondary_y=True,
         )
         fig_sp.add_hline(y=0.0, line_dash="dot", line_color="gray")
-        fig_sp.update_yaxes(title_text="Implied Spread over SOFR (bps)", secondary_y=False)
+        fig_sp.update_yaxes(
+            title_text="Implied Spread over SOFR (bps)", secondary_y=False
+        )
         fig_sp.update_yaxes(title_text="VIX", secondary_y=True)
         fig_sp.update_layout(
             height=350,
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
             margin=dict(l=40, r=40, t=40, b=30),
         )
-        st.plotly_chart(fig_sp, use_container_width=True)
+        st.plotly_chart(fig_sp, width="stretch")
 
     # === TAB 3: Strategy Backtest & Position Tear-Sheet ===
     with tab3:
@@ -466,7 +508,11 @@ def main() -> None:
             shared_xaxes=True,
             vertical_spacing=0.05,
             row_heights=[0.52, 0.24, 0.24],
-            subplot_titles=("Cumulative Excess Equity (1.00 = Initial Capital)", "Underwater Drawdown (%)", "Held Basis Position (+1 Long Basis / -1 Short Basis)"),
+            subplot_titles=(
+                "Cumulative Excess Equity (1.00 = Initial Capital)",
+                "Underwater Drawdown (%)",
+                "Held Basis Position (+1 Long Basis / -1 Short Basis)",
+            ),
         )
         fig_bt.add_trace(
             go.Scatter(
@@ -518,15 +564,21 @@ def main() -> None:
             legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="left", x=0),
             margin=dict(l=40, r=20, t=50, b=30),
         )
-        st.plotly_chart(fig_bt, use_container_width=True)
+        st.plotly_chart(fig_bt, width="stretch")
 
         left_m, right_m = st.columns(2)
         with left_m:
             st.markdown("#### Performance Tear-Sheet")
             metrics_df = pd.DataFrame(
                 [
-                    ("Gross Annualized Excess Return", f"{perf['gross_ann_return_pct']:+.2f}%"),
-                    ("Net Annualized Excess Return", f"{perf['net_ann_return_pct']:+.2f}%"),
+                    (
+                        "Gross Annualized Excess Return",
+                        f"{perf['gross_ann_return_pct']:+.2f}%",
+                    ),
+                    (
+                        "Net Annualized Excess Return",
+                        f"{perf['net_ann_return_pct']:+.2f}%",
+                    ),
                     ("Annualized Volatility", f"{perf['ann_volatility_pct']:.2f}%"),
                     ("Gross Sharpe Ratio", f"{perf['gross_sharpe']:.2f}"),
                     ("Net Sharpe Ratio", f"{perf['net_sharpe']:.2f}"),
@@ -535,33 +587,31 @@ def main() -> None:
                     ("Calmar Ratio", f"{perf['calmar_ratio']:.2f}"),
                     ("Completed Round-Trip Trades", f"{int(perf['num_trades'])}"),
                     ("Trade Win Rate", f"{perf['win_rate_pct']:.1f}%"),
-                    ("Average Holding Horizon", f"{perf['avg_holding_days']:.1f} trading days"),
+                    (
+                        "Average Holding Horizon",
+                        f"{perf['avg_holding_days']:.1f} trading days",
+                    ),
                     ("Time in Market", f"{perf['time_in_market_pct']:.1f}%"),
-                    ("Cumulative Transaction Cost Drag", f"{perf['total_cost_drag_bps']:.1f} bps"),
+                    (
+                        "Cumulative Transaction Cost Drag",
+                        f"{perf['total_cost_drag_bps']:.1f} bps",
+                    ),
                 ],
                 columns=["Metric", "Value"],
             )
-            st.dataframe(metrics_df, hide_index=True, use_container_width=True)
+            st.dataframe(metrics_df, hide_index=True, width="stretch")
 
         with right_m:
-            st.markdown("#### Microstructure & Hedge Engineering Safeguards")
-            st.markdown(
-                """
-                1. **9:30 a.m. SOQ Timestamp Filtering:** CME quarterly ES expirations settle at **9:30 a.m. ET** via
-                   the Special Opening Quotation (`SOQ`), while `^GSPC` daily close prints 6.5 hours later at **4:00 p.m. ET**.
-                   All 20 quarterly SOQ dates (including holiday-shifted settlements such as **Juneteenth 2026-06-18**)
-                   are explicitly masked and flattened prior to settlement to eliminate fake intraday look-ahead arbitrage.
-                2. **Tailed Futures Hedge Ratio (McDonald Ch. 5):** Because futures variation margin is settled daily,
-                   holding $1.00$ unit of spot against $h_t = S_t / F_t^* = e^{-(r_t - \\delta_t)\\tau_t}$ futures units
-                   eliminates residual equity-beta leakage across strong bull/bear market trends.
-                3. **Causal Trailing Dividend & Rate Alignment:** Index dividend yield $\\delta_t$ is constructed causally
-                   from trailing 365-day realized `SPY` cash distributions + `9.45 bps` ETF expense ratio, preventing look-ahead bias.
-                """
+            st.markdown("#### Assumptions")
+            st.write(
+                "SOQ and early closes excluded. Positions are flat by T−2. Prior observations proxy available funding. SPY uses ex-date distributions. The index leg uses estimated dividends. Daily quotes cannot verify synchronized fills."
             )
-
+            st.write(
+                "Z-score exits on crossing the directional threshold, including overshoots. Costs split equally between legs. Display leverage scales returns only."
+            )
     # === TAB 4: Execution-Lag & Cost Sensitivity ===
     with tab4:
-        st.subheader("Why Index Basis Arbitrage Is an Execution-Latency & Balance-Sheet Game")
+        st.subheader("Cost and latency sensitivity at 1×")
         sens_df = run_cost_and_lag_sensitivity(
             priced_df,
             base_config=bt_cfg,
@@ -571,8 +621,8 @@ def main() -> None:
 
         fig_sens = go.Figure()
         for lag_val, label, color in [
-            (0, "0-Day Lag (4:00 p.m. Synchronous MOC Execution)", "#00CC96"),
-            (1, "1-Day Lag (Next-Day 4:00 p.m. Close Execution)", "#EF553B"),
+            (0, "0-Day Lag (diagnostic only)", "#00CC96"),
+            (1, "1-Day Lag (Next session close Execution)", "#EF553B"),
         ]:
             sub = sens_df[sens_df["execution_lag_days"] == lag_val]
             fig_sens.add_trace(
@@ -593,7 +643,7 @@ def main() -> None:
             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
             margin=dict(l=40, r=20, t=40, b=30),
         )
-        st.plotly_chart(fig_sens, use_container_width=True)
+        st.plotly_chart(fig_sens, width="stretch")
 
         st.dataframe(
             sens_df.rename(
@@ -608,7 +658,7 @@ def main() -> None:
                 }
             ).round(2),
             hide_index=True,
-            use_container_width=True,
+            width="stretch",
         )
 
 

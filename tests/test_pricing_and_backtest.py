@@ -65,7 +65,9 @@ def test_exact_cost_of_carry_and_implied_repo_inversion():
     priced["mispricing_zscore"] = 2.5
     bt_neutral = run_backtest(
         priced,
-        BacktestConfig(one_way_cost_bps=0.0, borrow_spread_bps=0.0, lend_spread_bps=0.0),
+        BacktestConfig(
+            one_way_cost_bps=0.0, borrow_spread_bps=0.0, lend_spread_bps=0.0
+        ),
     )
     assert abs(compute_performance_summary(bt_neutral)["net_total_return_pct"]) < 0.005
 
@@ -81,7 +83,9 @@ def test_soq_day_is_masked_from_mispricing_and_never_held_in_backtest():
     assert np.isnan(priced["mispricing_bps"].iloc[-1])
     assert priced["arb_breach_signal"].iloc[-1] == 0
 
-    bt = run_backtest(priced, BacktestConfig(execution_lag_days=1, flatten_days_before_expiry=2))
+    bt = run_backtest(
+        priced, BacktestConfig(execution_lag_days=1, flatten_days_before_expiry=2)
+    )
     assert bt["held_position"].iloc[-1] == 0
     assert bt["gross_return"].iloc[-1] == 0.0
 
