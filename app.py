@@ -7,11 +7,26 @@ Launch locally:
 
 from __future__ import annotations
 
+import importlib
+import inspect
+
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+
+import src.backtest as _bt_mod
+import src.data_loader as _dl_mod
+import src.pricing as _pr_mod
+import src.research as _rs_mod
+
+# Ensure Streamlit Cloud hot-reloads updated `src.*` submodules after live Git pushes
+if "rebalance_mode" not in inspect.signature(_bt_mod.BacktestConfig).parameters:
+    importlib.reload(_dl_mod)
+    importlib.reload(_pr_mod)
+    importlib.reload(_bt_mod)
+    importlib.reload(_rs_mod)
 
 from src.backtest import (
     BacktestConfig,

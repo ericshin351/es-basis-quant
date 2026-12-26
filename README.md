@@ -6,7 +6,7 @@ How much of an apparent S&P 500 E-mini futures (`ES=F`) cost-of-carry pricing di
 
 This repository provides an end-to-end quantitative research, simulation, and interactive analytics framework studying CME E-mini S&P 500 basis dynamics across **1,250 NYSE sessions (2022-01-03 through 2026-12-24)** using daily Yahoo Finance market snapshots and FRED reference rates.
 
-**Full Research Note:** [docs/quant_research_memo.md](docs/quant_research_memo.md) · **Summary Tables:** [Pricing](results/pricing.csv) · [Robustness Checks](results/checks.csv) · [Latency-Cost Grid](results/grid.csv) · [Walk-Forward](results/walk.csv)
+**Live Interactive Dashboard:** [es-basis-quant.streamlit.app](https://es-basis-quant-nhqsbgojbtnnaqwbzi7web.streamlit.app/) · **Full Research Note:** [docs/quant_research_memo.md](docs/quant_research_memo.md) · **Summary Tables:** [Pricing](results/pricing.csv) · [Robustness Checks](results/checks.csv) · [Latency-Cost Grid](results/grid.csv) · [Walk-Forward](results/walk.csv)
 
 ---
 
