@@ -1,5 +1,7 @@
 # ES Basis Quant: S&P 500 E-mini Fair-Value, Implied Financing & Basis Arbitrage Research
 
+[![Offline Regression Tests](https://github.com/ericshin351/es-basis-quant/actions/workflows/test.yml/badge.svg)](https://github.com/ericshin351/es-basis-quant/actions/workflows/test.yml)
+
 How much of an apparent S&P 500 E-mini futures (`ES=F`) cost-of-carry pricing discrepancy survives **next-session execution latency**, **tradable ETF cash-leg substitution (`SPY`)**, **discrete contract rounding**, and **realistic financing and transaction costs**?
 
 This repository provides an end-to-end quantitative research, simulation, and interactive analytics framework studying CME E-mini S&P 500 basis dynamics across **1,250 NYSE sessions (2022-01-03 through 2026-12-24)** using daily Yahoo Finance market snapshots and FRED reference rates.
@@ -110,6 +112,7 @@ streamlit run app.py
 es-basis-quant/
 ├── .github/workflows/test.yml          # Offline CI test suite & downloadable daily ledger artifacts
 ├── .python-version                     # Pins Python 3.12 for local tools & Streamlit Cloud
+├── LICENSE                             # MIT open-source license
 ├── app.py                              # Interactive 4-tab Streamlit + Plotly analytics dashboard
 ├── data/
 │   ├── raw/                            # Local cache for raw Yahoo Finance & FRED downloads

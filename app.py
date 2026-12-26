@@ -26,6 +26,7 @@ from src.pricing import (
     compute_pricing_metrics,
     summarize_pricing_by_year,
 )
+from src.research import compute_statistical_inference
 
 st.set_page_config(
     page_title="ES Basis Quant | S&P 500 Futures Pricing & Arbitrage Engine",
@@ -117,6 +118,11 @@ def main() -> None:
             value=40,
             step=5,
         )
+        exclude_early = st.checkbox(
+            "Exclude 1:00 p.m. Early-Close Sessions",
+            value=True,
+            help="Masks 11 NYSE half-day sessions and flattens positions ahead of early closes.",
+        )
 
         st.subheader("2. Backtest & Execution Realism")
         strategy_mode = st.selectbox(
@@ -129,8 +135,28 @@ def main() -> None:
             ),
             index=0,
         )
-        spot_leg = st.selectbox("Cash leg", ["spy", "index"])
-        funding = st.selectbox("Financing rate", ["sofr", "tbill", "pricing"])
+        spot_leg = st.selectbox(
+            "Cash Leg Instrument",
+            options=["spy", "index"],
+            format_func=lambda x: (
+                "SPY ETF (Tradable Cash Leg + Ex-Date Dividends)"
+                if x == "spy"
+                else "S&P 500 Index (Theoretical Fractional Benchmark)"
+            ),
+        )
+        funding = st.selectbox(
+            "Cash Financing Rate",
+            options=["sofr", "tbill", "pricing"],
+            format_func=lambda x: (
+                "SOFR (Overnight Secured Financing)"
+                if x == "sofr"
+                else (
+                    "3M Treasury Bill (DGS3MO)"
+                    if x == "tbill"
+                    else "Match Selected Pricing Benchmark"
+                )
+            ),
+        )
         rebalance_mode = st.selectbox(
             "Position Rebalancing Policy",
             options=["fixed", "threshold", "daily"],
@@ -138,15 +164,27 @@ def main() -> None:
                 "Fixed at Entry (Lock units until exit)"
                 if m == "fixed"
                 else (
-                    "Threshold (Rebalance on >=2% notional drift)"
+                    "Threshold (Rebalance on notional drift)"
                     if m == "threshold"
                     else "Daily Dynamic (Resize every session)"
                 )
             ),
             index=0,
         )
+        if rebalance_mode == "threshold":
+            rebalance_threshold_pct = (
+                st.slider("Rebalance Drift Threshold (%)", 0.5, 10.0, 2.0, 0.5) / 100.0
+            )
+        else:
+            rebalance_threshold_pct = 0.02
+
         integer = st.checkbox(
-            "Whole ES contracts ($10m reference notional)", value=True
+            "Whole ES Contracts ($10M reference notional)", value=True
+        )
+        tailed = st.checkbox(
+            "Tailed Futures Hedge (McDonald Ch. 5)",
+            value=True,
+            help="Sizes ES contracts against fair futures price F* rather than spot S to neutralize daily MTM beta leakage.",
         )
         execution_lag_days = st.radio(
             "Execution Latency",
@@ -201,6 +239,7 @@ def main() -> None:
         roundtrip_cost_bps=roundtrip_band_bps,
         borrow_spread_bps=borrow_spread_bps,
         lend_spread_bps=lend_spread_bps,
+        exclude_early=exclude_early,
         zscore_window=zscore_window,
     )
     priced_df = compute_pricing_metrics(base_df.loc[:end_dt], pricing_cfg).loc[
@@ -211,7 +250,9 @@ def main() -> None:
         spot_leg=spot_leg,
         funding=funding,
         integer_contracts=integer,
+        tailed=tailed,
         rebalance_mode=rebalance_mode,
+        rebalance_threshold_pct=rebalance_threshold_pct,
         strategy_mode=strategy_mode,
         z_entry=z_entry,
         z_exit=z_exit,
@@ -235,6 +276,7 @@ def main() -> None:
         bt_display = bt_df
 
     perf = compute_performance_summary(bt_display)
+    inf = compute_statistical_inference(bt_display)
     sync_df = priced_df[priced_df.mispricing_bps.notna()]
 
     # ---------------- Top KPI Row ----------------
@@ -517,6 +559,7 @@ def main() -> None:
             f"Cumulative Excess Return Curve — {strategy_mode} "
             f"(Lag={execution_lag_days}D, Cost={one_way_cost_bps:.2f} bps, {notional_leverage:.0f}x Notional)"
         )
+        held_contracts = bt_display["contracts"].shift(1, fill_value=0.0)
         fig_bt = make_subplots(
             rows=3,
             cols=1,
@@ -526,7 +569,7 @@ def main() -> None:
             subplot_titles=(
                 "Cumulative Excess Equity (1.00 = Initial Capital)",
                 "Underwater Drawdown (%)",
-                "Held Basis Position (+1 Long Basis / -1 Short Basis)",
+                "Held ES Futures Contracts ($10M Base Sizing; <0 Short ES / >0 Long ES)",
             ),
         )
         fig_bt.add_trace(
@@ -566,10 +609,10 @@ def main() -> None:
         fig_bt.add_trace(
             go.Scatter(
                 x=bt_display.index,
-                y=bt_display["held_position"],
+                y=held_contracts,
                 mode="lines",
                 line=dict(color="#636EFA", width=1.3, shape="hv"),
-                name="Held Position",
+                name="Held ES Contracts",
             ),
             row=3,
             col=1,
@@ -597,6 +640,15 @@ def main() -> None:
                     ("Annualized Volatility", f"{perf['ann_volatility_pct']:.2f}%"),
                     ("Gross Sharpe Ratio", f"{perf['gross_sharpe']:.2f}"),
                     ("Net Sharpe Ratio", f"{perf['net_sharpe']:.2f}"),
+                    (
+                        "95% Block-Bootstrap Sharpe CI",
+                        f"[{inf['sharpe_low']:+.2f}, {inf['sharpe_high']:+.2f}]",
+                    ),
+                    ("Newey-West HAC Mean t-Stat", f"{inf['hac_t']:+.2f}"),
+                    (
+                        "Ex-Post S&P 500 Beta (95% HAC CI)",
+                        f"{inf['beta']:+.4f} [{inf['beta_low']:+.4f}, {inf['beta_high']:+.4f}]",
+                    ),
                     ("Sortino Ratio", f"{perf['sortino_ratio']:.2f}"),
                     ("Maximum Drawdown", f"{perf['max_drawdown_pct']:.2f}%"),
                     ("Calmar Ratio", f"{perf['calmar_ratio']:.2f}"),
@@ -636,8 +688,8 @@ def main() -> None:
 
         fig_sens = go.Figure()
         for lag_val, label, color in [
-            (0, "0-Day Lag (diagnostic only)", "#00CC96"),
-            (1, "1-Day Lag (Next session close Execution)", "#EF553B"),
+            (0, "0-Day Lag (Diagnostic Only)", "#00CC96"),
+            (1, "1-Day Lag (Next-Session Close)", "#EF553B"),
         ]:
             sub = sens_df[sens_df["execution_lag_days"] == lag_val]
             fig_sens.add_trace(

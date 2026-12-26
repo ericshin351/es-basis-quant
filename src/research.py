@@ -56,9 +56,21 @@ def compute_statistical_inference(
     3. Exploratory IID Probabilistic Sharpe Ratio (`psr_iid`) accounting for sample
        skewness and kurtosis (Bailey & Lopez de Prado, 2012).
     """
-    net_returns = bt_df["net_return"].to_numpy()
-    rng = np.random.default_rng(seed)
+    net_returns = bt_df["net_return"].to_numpy(dtype=float)
     n_obs = len(net_returns)
+    if n_obs < 2 or np.allclose(net_returns, 0.0) or net_returns.std(ddof=1) <= 1e-15:
+        return {
+            "sharpe_low": 0.0,
+            "sharpe_high": 0.0,
+            "hac_t": 0.0,
+            "beta": 0.0,
+            "beta_low": 0.0,
+            "beta_high": 0.0,
+            "psr_iid": 0.5,
+            "se_daily": 0.0,
+        }
+
+    rng = np.random.default_rng(seed)
 
     n_blocks = (n_obs + block_length - 1) // block_length
     block_starts = rng.integers(n_obs, size=(n_bootstraps, n_blocks, 1))

@@ -12,6 +12,7 @@ from src.data_loader import (
     validate,
 )
 from src.pricing import attach_ois, compute_pricing_metrics
+from src.research import compute_statistical_inference
 
 
 @pytest.fixture
@@ -139,3 +140,13 @@ def test_external_ois_curve_interpolation(priced_snapshot: pd.DataFrame):
     enriched = attach_ois(priced_snapshot.head(2), synthetic_curve)
     assert enriched["ois_cont"].iloc[0] == pytest.approx(0.0173)
     assert enriched["ois_cont"].iloc[1] > 0.03
+
+
+def test_zero_trade_statistical_inference_is_finite(priced_snapshot: pd.DataFrame):
+    flat_df = priced_snapshot.head(50).copy()
+    flat_df["mispricing_zscore"] = 0.0
+    bt_flat = run_backtest(flat_df)
+    stats = compute_statistical_inference(bt_flat)
+    assert all(np.isfinite(val) for val in stats.values())
+    assert stats["sharpe_low"] == 0.0 and stats["sharpe_high"] == 0.0
+

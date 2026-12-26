@@ -260,7 +260,8 @@ def build_dataset(
     RAW_DATA_DIR.mkdir(parents=True, exist_ok=True)
     PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    if end_date is None:
+    auto_end = end_date is None
+    if auto_end:
         end_date = (
             (pd.Timestamp.now(tz="America/New_York") - pd.Timedelta(days=1))
             .date()
@@ -304,6 +305,13 @@ def build_dataset(
     common_dates = common_dates[
         (common_dates >= pd.Timestamp(start_date)) & (common_dates <= pd.Timestamp(end_date))
     ]
+    # When auto-refreshing near midnight ET before vendors finalize yesterday's bar,
+    # step back at most one XNYS session while keeping interior session validation strict.
+    if auto_end and len(common_dates) > 0:
+        nyse_sessions = xc.get_calendar("XNYS").sessions_in_range(start_date, end_date)
+        if len(nyse_sessions) > 0 and nyse_sessions[-1] not in common_dates:
+            end_date = nyse_sessions[-2].date().isoformat() if len(nyse_sessions) > 1 else end_date
+            common_dates = common_dates[common_dates <= pd.Timestamp(end_date)]
 
     dataset = pd.DataFrame(index=common_dates)
     dataset.index.name = "date"
