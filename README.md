@@ -2,7 +2,7 @@
 
 An institutional-style quantitative finance research and backtesting engine analyzing **CME E-mini S&P 500 Futures (`ES=F`)** cost-of-carry efficiency, **implied equity repo spreads**, **transaction-cost-adjusted no-arbitrage channels**, and **tailed basis trading strategies** across shifting interest-rate regimes (**2022–2026**, $N = 1,250$ trading days).
 
-📄 **Full Research Note:** [docs/quant_research_memo.md](docs/quant_research_memo.md)
+**Full Research Note:** [docs/quant_research_memo.md](docs/quant_research_memo.md)
 
 ---
 

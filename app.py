@@ -24,7 +24,6 @@ from src.pricing import PricingConfig, compute_pricing_metrics, summarize_pricin
 
 st.set_page_config(
     page_title="ES Basis Quant | S&P 500 Futures Pricing & Arbitrage Engine",
-    page_icon="📈",
     layout="wide",
 )
 
@@ -35,7 +34,7 @@ def get_base_dataset() -> pd.DataFrame:
 
 
 def main() -> None:
-    st.title("📈 ES Basis Quant: S&P 500 E-mini Fair-Value, Implied Repo & Arbitrage Engine")
+    st.title("ES Basis Quant: S&P 500 E-mini Fair-Value, Implied Repo & Arbitrage Engine")
     st.caption(
         "Empirical cost-of-carry pricing, implied equity financing spreads (vs. SOFR & 3M T-Bills), "
         "transaction-cost-adjusted no-arbitrage bounds, and tailed basis arbitrage backtesting (2022–2026)."
@@ -43,9 +42,9 @@ def main() -> None:
 
     # ---------------- Sidebar Controls ----------------
     with st.sidebar:
-        st.header("⚙️ Model & Friction Parameters")
+        st.header("Model & Friction Parameters")
 
-        if st.button("🔄 Refresh Live Data (Yahoo & FRED)", use_container_width=True):
+        if st.button("Refresh Live Data (Yahoo & FRED)", use_container_width=True):
             with st.spinner("Downloading latest ^GSPC, ES=F, SPY, DGS3MO & SOFR..."):
                 build_dataset(save_files=True)
                 st.cache_data.clear()
@@ -228,10 +227,10 @@ def main() -> None:
     # ---------------- Main Analytics Tabs ----------------
     tab1, tab2, tab3, tab4 = st.tabs(
         [
-            "🎯 Fair Value & No-Arbitrage Band",
-            "🏦 Implied Repo & Funding Regimes",
-            "💹 Backtest & Tear-Sheet",
-            "🔬 Latency & Cost Sensitivity",
+            "Fair Value & No-Arbitrage Band",
+            "Implied Repo & Funding Regimes",
+            "Backtest & Tear-Sheet",
+            "Latency & Cost Sensitivity",
         ]
     )
 
