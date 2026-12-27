@@ -150,3 +150,52 @@ def test_zero_trade_statistical_inference_is_finite(priced_snapshot: pd.DataFram
     assert all(np.isfinite(val) for val in stats.values())
     assert stats["sharpe_low"] == 0.0 and stats["sharpe_high"] == 0.0
 
+
+
+@pytest.mark.parametrize("policy", ["fixed", "daily", "threshold"])
+def test_sizing_and_exit(priced_snapshot, policy):
+    """Use a 5% move followed by a 6% move, with one full session of latency."""
+    sample = priced_snapshot.head(8).copy()
+    sample["mispricing_zscore"] = [2, 2, 2, 2, 0, 2, 2, 2]
+    sample["fair_futures"] = [5000, 5250, 5300, 5300, 5300, 5500, 5500, 5500]
+    sample["spy_close"] = 500.0
+    config = BacktestConfig(
+        spot_leg="spy", integer_contracts=True, rebalance_mode=policy
+    )
+    result = run_backtest(sample, config)
+    assert result.contracts.iloc[1] == -40
+    assert result.contracts.iloc[2] == (-38 if policy == "daily" else -40)
+    assert result.contracts.iloc[3] == (-40 if policy == "fixed" else -38)
+    assert result.shares.iloc[3] == (20000 if policy == "fixed" else 20140)
+    assert result.contracts.iloc[5] == 0
+    assert result.contracts.iloc[6] == -36
+    assert result.contracts.iloc[-1] == 0
+    assert result.cost_drag.iloc[[1, 5, 6, 7]].gt(0).all()
+    assert result.resized.sum() == {"fixed": 0, "threshold": 1, "daily": 2}[policy]
+    if policy == "fixed":
+        assert result.cost_drag.iloc[2:5].eq(0).all()
+
+
+@pytest.mark.parametrize("strategy", ["no_arbitrage_band", "zscore_mean_reversion"])
+def test_policy_invariance(priced_snapshot, strategy):
+    assert BacktestConfig().rebalance_mode == "fixed"
+    baseline = run_backtest(priced_snapshot, BacktestConfig(strategy_mode=strategy))
+    for policy in ["daily", "threshold"]:
+        result = run_backtest(
+            priced_snapshot, BacktestConfig(strategy_mode=strategy, rebalance_mode=policy)
+        )
+        assert result.executed_position_close.equals(baseline.executed_position_close)
+        assert result.contracts[result.trading_days_to_expiry <= 2].eq(0).all()
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"rebalance_mode": "typo"},
+        {"rebalance_threshold": 0},
+        {"rebalance_threshold": np.nan},
+    ],
+)
+def test_policy_rejects_invalid_settings(priced_snapshot, settings):
+    with pytest.raises(ValueError):
+        run_backtest(priced_snapshot, BacktestConfig(**settings))

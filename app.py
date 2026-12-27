@@ -7,6 +7,7 @@ Launch locally:
 
 from __future__ import annotations
 
+from dataclasses import replace
 import importlib
 import inspect
 
@@ -22,7 +23,7 @@ import src.pricing as _pr_mod
 import src.research as _rs_mod
 
 # Ensure Streamlit Cloud hot-reloads updated `src.*` submodules after live Git pushes
-if "rebalance_mode" not in inspect.signature(_bt_mod.BacktestConfig).parameters:
+if "rebalance_threshold" not in inspect.signature(_bt_mod.BacktestConfig).parameters:
     importlib.reload(_dl_mod)
     importlib.reload(_pr_mod)
     importlib.reload(_bt_mod)
@@ -30,6 +31,7 @@ if "rebalance_mode" not in inspect.signature(_bt_mod.BacktestConfig).parameters:
 
 from src.backtest import (
     BacktestConfig,
+    REBALANCE_MODES,
     equity,
     compute_performance_summary,
     run_backtest,
@@ -186,13 +188,8 @@ def main() -> None:
             ),
             index=0,
         )
-        if rebalance_mode == "threshold":
-            rebalance_threshold_pct = (
-                st.slider("Rebalance Drift Threshold (%)", 0.5, 10.0, 2.0, 0.5) / 100.0
-            )
-        else:
-            rebalance_threshold_pct = 0.02
-
+        threshold_pct = st.slider("Rebalance Drift Threshold (%)", 0.5, 10.0, 5.0, 0.5,
+            help="Also applies to the threshold row in the rebalancing comparison.")
         integer = st.checkbox(
             "Whole ES Contracts ($10M reference notional)", value=True
         )
@@ -267,7 +264,7 @@ def main() -> None:
         integer_contracts=integer,
         tailed=tailed,
         rebalance_mode=rebalance_mode,
-        rebalance_threshold_pct=rebalance_threshold_pct,
+        rebalance_threshold=threshold_pct / 100.0,
         strategy_mode=strategy_mode,
         z_entry=z_entry,
         z_exit=z_exit,
@@ -331,7 +328,7 @@ def main() -> None:
             "Fair Value & No-Arbitrage Band",
             "Implied Repo & Funding Regimes",
             "Backtest & Tear-Sheet",
-            "Latency & Cost Sensitivity",
+            "Rebalancing, Latency & Costs",
         ]
     )
 
@@ -693,7 +690,34 @@ def main() -> None:
             )
     # === TAB 4: Execution-Lag & Cost Sensitivity ===
     with tab4:
-        st.subheader("Cost and latency sensitivity at 1×")
+        st.subheader("Rebalancing comparison at 1×")
+        st.caption(
+            f"Same signals and fills for each policy. Threshold triggers above {threshold_pct}% drift in ES reference notional. Resizing counts days when either quantity changes during a position."
+        )
+        comparisons = []
+        for policy in REBALANCE_MODES:
+            simulation = (
+                bt_df
+                if policy == rebalance_mode
+                else run_backtest(priced_df, replace(bt_cfg, rebalance_mode=policy))
+            )
+            summary = compute_performance_summary(simulation)
+            comparisons.append(
+                {
+                    "Policy": policy,
+                    "Trades": int(summary["num_trades"]),
+                    "Resize days": summary["resize_days"],
+                    "Resize cost (bp)": summary["resize_cost_bps"],
+                    "Total cost (bp)": summary["total_cost_drag_bps"],
+                    "Annual net (%)": summary["net_ann_return_pct"],
+                    "Sharpe": summary["net_sharpe"],
+                    "Drawdown (%)": summary["max_drawdown_pct"],
+                }
+            )
+        st.dataframe(
+            pd.DataFrame(comparisons).round(3), hide_index=True, width="stretch"
+        )
+        st.subheader(f"Cost and latency sensitivity at 1× ({rebalance_mode})")
         sens_df = run_cost_and_lag_sensitivity(
             priced_df,
             base_config=bt_cfg,

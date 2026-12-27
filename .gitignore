@@ -27,3 +27,6 @@ results/spy_*.csv
 
 # Streamlit secrets
 .streamlit/secrets.toml
+
+# Generated execution ledgers are available from the CI artifact.
+results/daily/

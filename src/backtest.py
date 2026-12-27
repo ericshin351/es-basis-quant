@@ -1,203 +1,189 @@
-"""
-Transaction-Cost-Aware Spot-Futures Basis Backtesting Engine.
+"""Simulate a cash leg hedged with E-mini S&P 500 futures.
 
-Simulates dollar-neutral basis strategies pairing CME E-mini S&P 500 futures (`ES=F`,
-$50 multiplier) against either the theoretical S&P 500 cash index (`spot_leg="index"`)
-or tradable SPDR S&P 500 ETF shares (`spot_leg="spy"` with actual ex-date distributions
-and optional whole-contract / whole-share rounding on $10M reference capital).
-
-Execution, sizing, and risk controls:
-1. Delayed execution (`execution_lag_days=1` default): Signals computed after day t's close
-   are filled at day t+1's close and earn holding returns from t+1 -> t+2. Setting
-   `execution_lag_days=0` assumes synchronized same-close fills and serves strictly as a
-   look-ahead diagnostic upper bound.
-2. Position sizing & rebalancing modes (`rebalance_mode`):
-   - `"fixed"` (default): Locks contract and share counts at trade entry using signal-time
-     prices (`shift(lag)`) until exit or directional flip, avoiding daily resizing churn.
-   - `"threshold"`: Re-sizes an open position only when relative drift from current ideal
-     signal-time sizing reaches `rebalance_threshold_pct` (default 2.0%).
-   - `"daily"`: Re-computes contract and share counts every session to maintain constant
-     $10M reference notional and continuous tailed hedge weights.
-3. Expiry, roll, and early-close safeguards: Flattens at least `flatten_days_before_expiry`
-   sessions ahead of quarterly SOQ settlement, blocks fills on and ahead of excluded early
-   closes, prevents stale signals from an expiring contract filling on a new contract, and
-   liquidates at sample end.
+First set direction from eligible closes. Then apply latency and mandatory exits
+before sizing orders. A fill at close t earns price changes from t to t+1.
+Each leg pays half the configured pair cost on its own change in notional.
+Lag zero deliberately reuses the signal close and is a diagnostic only.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Dict, Literal, Tuple
+from typing import Dict, List, Literal, Tuple
 
 import numpy as np
 import pandas as pd
 
 from src.pricing import PricingConfig, compute_pricing_metrics
 
+REBALANCE_MODES = ("fixed", "daily", "threshold")
+ES_MULTIPLIER = 50.0
+
 
 @dataclass(frozen=True)
 class BacktestConfig:
-    """Parameters controlling cash leg, sizing, rebalancing, latency, financing, and trading costs."""
+    """Parameters controlling signal generation, execution delay, financing, and trading costs."""
 
     spot_leg: Literal["index", "spy"] = "index"
     funding: Literal["sofr", "tbill", "pricing"] = "sofr"
-    capital: float = 10_000_000.0
+    capital: float = 10_000_000
     integer_contracts: bool = False
     tailed: bool = True
-    rebalance_mode: Literal["fixed", "daily", "threshold"] = "fixed"
-    rebalance_threshold_pct: float = 0.02
     strategy_mode: Literal["zscore_mean_reversion", "no_arbitrage_band"] = (
         "zscore_mean_reversion"
     )
     z_entry: float = 1.5
     z_exit: float = 0.25
-    one_way_cost_bps: float = 1.0        # One-way pair cost (bps of notional, split across legs)
-    borrow_spread_bps: float = 40.0      # Cash borrowing spread over funding benchmark (bps p.a.)
-    lend_spread_bps: float = 20.0        # Short-proceeds haircut below funding benchmark (bps p.a.)
+    one_way_cost_bps: float = (
+        1.0  # One-way execution + half-spread cost per unit turn (bps)
+    )
+    borrow_spread_bps: float = (
+        40.0  # Financing spread over SOFR on Cash-and-Carry (bps p.a.)
+    )
+    lend_spread_bps: float = (
+        20.0  # Short-rebate haircut below SOFR on Reverse C&C (bps p.a.)
+    )
     allow_reverse_cash_and_carry: bool = True
-    execution_lag_days: int = 1          # 1 = next-session close; 0 = look-ahead diagnostic only
-    flatten_days_before_expiry: int = 2  # Force flat at least N sessions prior to SOQ settlement
+    execution_lag_days: int = (
+        1  # 1 = next-day close execution; 0 = same-day MOC execution
+    )
+    rebalance_mode: Literal["fixed", "daily", "threshold"] = "fixed"
+    rebalance_threshold: float = 0.05
+    # Support callers using the previous main branch's keyword.
+    rebalance_threshold_pct: float | None = None
+    flatten_days_before_expiry: int = (
+        2  # Force flat N trading days prior to SOQ settlement
+    )
 
 
 def _generate_target_positions(
     priced_df: pd.DataFrame, config: BacktestConfig
 ) -> pd.Series:
     """
-    Stateful causal target position generator evaluated at each session close:
-      -1 = Short Basis (Short ES Futures, Long Cash Leg — Cash-and-Carry)
-      +1 = Long Basis  (Long ES Futures, Short Cash Leg — Reverse Cash-and-Carry)
+    Stateful causal target position generator at each trading day's close:
+      -1 = Short Basis (Short Futures, Long Spot — Cash-and-Carry)
+      +1 = Long Basis  (Long Futures, Short Spot — Reverse Cash-and-Carry)
        0 = Flat
     """
-    n_obs = len(priced_df)
-    targets = np.zeros(n_obs, dtype=int)
+    n = len(priced_df)
+    targets = np.zeros(n, dtype=int)
 
     z_vals = priced_df["mispricing_zscore"].to_numpy()
-    mispricing_bps = priced_df["mispricing_bps"].to_numpy()
-    breach_sig = priced_df["arb_breach_signal"].to_numpy()
-    is_soq = priced_df["is_soq_settlement"].to_numpy(dtype=bool)
+    m_bps = priced_df["mispricing_bps"].to_numpy()
+    breach = priced_df["arb_breach_signal"].to_numpy()
+    soq = priced_df["is_soq_settlement"].to_numpy(dtype=bool)
     tdays_left = priced_df["trading_days_to_expiry"].to_numpy()
 
     min_tdays = max(1, config.flatten_days_before_expiry)
-    current_pos = 0
+    pos = 0
 
-    for idx in range(n_obs):
-        # Account for execution lag so scheduled flatten orders arrive in time before SOQ
-        if is_soq[idx] or tdays_left[idx] <= min_tdays + config.execution_lag_days:
-            current_pos = 0
-            targets[idx] = 0
+    for i in range(n):
+        # Mandatory risk flatten window ahead of quarterly SOQ settlement / contract switch
+        if soq[i] or tdays_left[i] <= min_tdays + config.execution_lag_days:
+            pos = 0
+            targets[i] = 0
             continue
 
         if config.strategy_mode == "zscore_mean_reversion":
-            z_val = z_vals[idx]
-            if np.isnan(z_val):
-                targets[idx] = current_pos
+            z = z_vals[i]
+            if np.isnan(z):
+                targets[i] = pos
                 continue
 
-            if current_pos == 0:
-                if z_val > config.z_entry:
-                    current_pos = -1
-                elif z_val < -config.z_entry and config.allow_reverse_cash_and_carry:
-                    current_pos = 1
-            elif current_pos == -1:
-                if z_val <= config.z_exit:
-                    current_pos = 0
-            elif current_pos == 1:
-                if z_val >= -config.z_exit:
-                    current_pos = 0
+            if pos == 0:
+                if z > config.z_entry:
+                    pos = -1
+                elif z < -config.z_entry and config.allow_reverse_cash_and_carry:
+                    pos = 1
+            elif pos == -1:
+                if z <= config.z_exit:
+                    pos = 0
+            elif pos == 1:
+                if z >= -config.z_exit:
+                    pos = 0
 
         elif config.strategy_mode == "no_arbitrage_band":
-            sig = breach_sig[idx]
-            m_val = mispricing_bps[idx]
-            if np.isnan(m_val):
-                targets[idx] = current_pos
+            sig = breach[i]
+            m = m_bps[i]
+            if np.isnan(m):
+                targets[i] = pos
                 continue
 
-            if current_pos == 0:
+            if pos == 0:
                 if sig == -1:
-                    current_pos = -1
+                    pos = -1
                 elif sig == 1 and config.allow_reverse_cash_and_carry:
-                    current_pos = 1
-            elif current_pos == -1:
-                if m_val <= 0.0:
-                    current_pos = 0
-            elif current_pos == 1:
-                if m_val >= 0.0:
-                    current_pos = 0
+                    pos = 1
+            elif pos == -1:
+                # Exit once futures mispricing converges back to/below equilibrium borrow spread
+                if m <= 0.0:
+                    pos = 0
+            elif pos == 1:
+                if m >= 0.0:
+                    pos = 0
         else:
             raise ValueError(f"Unknown strategy_mode: {config.strategy_mode}")
 
-        targets[idx] = current_pos
+        targets[i] = pos
 
     return pd.Series(targets, index=priced_df.index, name="target_position")
 
 
-def _apply_rebalance_schedule(
-    exec_pos: pd.Series,
-    ideal_contracts: pd.Series,
-    ideal_shares: pd.Series,
-    rebalance_mode: str,
-    threshold_pct: float,
-) -> Tuple[pd.Series, pd.Series]:
+def _size_hedge(priced, position, spot, config):
+    """Choose both legs at entry, then decide when to replace the pair.
+
+    With signal-time fair value H, multiplier M and capital C, target contracts
+    are N = position * C / (M * H). Offset them with -N*M*H / cash_price
+    shares. Integer rounding is applied to contracts before computing shares.
+    Drift compares the last executed quantity with C at the signal-time price.
     """
-    Compute executed ES contract and cash-leg share counts under the chosen rebalancing policy:
-    - `daily`: update to `ideal_contracts` and `ideal_shares` every active session.
-    - `fixed`: lock entry contract and share counts until flat or directional sign flip.
-    - `threshold`: keep locked counts unless relative drift in contracts or shares >= `threshold_pct`.
-    """
-    if rebalance_mode == "daily":
-        return ideal_contracts, ideal_shares
+    if config.rebalance_mode not in REBALANCE_MODES:
+        raise ValueError("Unknown rebalance mode")
+    threshold = (config.rebalance_threshold if config.rebalance_threshold_pct is None
+                 else config.rebalance_threshold_pct)
+    if not 0 < threshold < 1:
+        raise ValueError("Rebalance threshold must lie between zero and one")
+    reference = priced.fair_futures if config.tailed else priced.spot_close
+    unit_value = ES_MULTIPLIER * reference.shift(config.execution_lag_days)
+    cash_price = spot.shift(config.execution_lag_days)
+    active = position.ne(0)
+    if (
+        active
+        & (
+            ~np.isfinite(unit_value)
+            | (unit_value <= 0)
+            | ~np.isfinite(cash_price)
+            | (cash_price <= 0)
+        )
+    ).any():
+        raise ValueError("Missing or invalid signal price")
+    target = position * config.capital / unit_value
+    if config.integer_contracts:
+        target = target.round()
+    contracts = target.where(active, 0.0)
+    shares = (-contracts * unit_value / cash_price).where(active, 0.0)
+    if config.integer_contracts and config.spot_leg == "spy":
+        shares = shares.round()
 
-    pos_arr = exec_pos.to_numpy(dtype=int)
-    ic_arr = ideal_contracts.to_numpy(dtype=float)
-    is_arr = ideal_shares.to_numpy(dtype=float)
-
-    n_obs = len(pos_arr)
-    out_contracts = np.zeros(n_obs, dtype=float)
-    out_shares = np.zeros(n_obs, dtype=float)
-
-    prev_dir = 0
-    locked_c = 0.0
-    locked_s = 0.0
-
-    for idx in range(n_obs):
-        cur_dir = pos_arr[idx]
-        if cur_dir == 0:
-            locked_c = 0.0
-            locked_s = 0.0
-        elif cur_dir != prev_dir:
-            # Fresh entry or direct sign flip: lock current signal-time sizing
-            locked_c = ic_arr[idx]
-            locked_s = is_arr[idx]
-        elif rebalance_mode == "threshold":
-            c_denom = max(abs(ic_arr[idx]), 1e-12)
-            s_denom = max(abs(is_arr[idx]), 1e-12)
-            rel_drift = max(
-                abs(locked_c - ic_arr[idx]) / c_denom,
-                abs(locked_s - is_arr[idx]) / s_denom,
-            )
-            if rel_drift >= threshold_pct:
-                locked_c = ic_arr[idx]
-                locked_s = is_arr[idx]
-        elif rebalance_mode != "fixed":
-            raise ValueError(f"Unsupported rebalance_mode: {rebalance_mode}")
-
-        out_contracts[idx] = locked_c
-        out_shares[idx] = locked_s
-        prev_dir = cur_dir
-
-    return (
-        pd.Series(out_contracts, index=exec_pos.index, name="contracts"),
-        pd.Series(out_shares, index=exec_pos.index, name="shares"),
-    )
-
-
-def equity(bt_df: pd.DataFrame) -> pd.DataFrame:
-    """Recompute cumulative gross/net equity indices and underwater drawdown starting from 1.0."""
-    for leg_prefix in ("gross", "net"):
-        bt_df[f"{leg_prefix}_equity"] = (1.0 + bt_df[f"{leg_prefix}_return"]).cumprod()
-    bt_df["running_peak"] = bt_df["net_equity"].cummax().clip(lower=1.0)
-    bt_df["drawdown"] = (bt_df["net_equity"] / bt_df["running_peak"]) - 1.0
-    return bt_df
+    if config.rebalance_mode != "daily":
+        # Always honour exits and new entries. Carry quantities between updates.
+        update = position.ne(position.shift(fill_value=0)).to_numpy(copy=True)
+        update[0] = True
+        if config.rebalance_mode == "threshold":
+            previous = 0.0
+            for row, (direction, value, desired) in enumerate(
+                zip(position, unit_value, contracts)
+            ):
+                if direction and not update[row]:
+                    drift = abs(abs(previous) * value - config.capital) / config.capital
+                    update[row] = drift > threshold
+                if update[row]:
+                    previous = desired
+        contracts = contracts.where(update).ffill()
+        shares = shares.where(update).ffill()
+    if contracts[active].eq(0).any():
+        raise ValueError("Insufficient capital for ES")
+    return contracts, shares
 
 
 def run_backtest(
@@ -205,136 +191,104 @@ def run_backtest(
     config: BacktestConfig = BacktestConfig(),
 ) -> pd.DataFrame:
     """
-    Execute the basis strategy simulation and return a daily ledger DataFrame containing
-    positions, contract/share counts, turnover, gross/net returns, and cumulative equity.
+    Execute the basis strategy backtest and return a daily DataFrame with positions,
+    turnover, gross/net daily excess returns, and cumulative equity curves.
     """
     if (
         config.execution_lag_days < 0
         or config.flatten_days_before_expiry < 1
         or config.one_way_cost_bps < 0
         or config.capital <= 0
-        or config.rebalance_threshold_pct < 0
-        or config.rebalance_mode not in ("fixed", "daily", "threshold")
-        or not (0 <= config.z_exit < config.z_entry)
+        or not 0 <= config.z_exit < config.z_entry
     ):
-        raise ValueError("Invalid trading or rebalancing parameters in BacktestConfig")
-
+        raise ValueError("Invalid trading parameters")
     bt = priced_df.copy()
     if bt.empty or not bt.index.is_monotonic_increasing or bt.index.has_duplicates:
-        raise ValueError("Invalid or non-monotonic timeline in priced_df")
-
+        raise ValueError("Invalid timeline")
     lag = config.execution_lag_days
     bt["target_position"] = _generate_target_positions(bt, config)
-    delayed_pos = bt["target_position"].shift(lag, fill_value=0)
-
-    early_excluded = bt.get("excluded_early", pd.Series(False, index=bt.index)).astype(bool)
-    blocked_close = (
-        (bt["trading_days_to_expiry"] <= config.flatten_days_before_expiry)
-        | bt["is_soq_settlement"].astype(bool)
-        | early_excluded
-        | early_excluded.shift(-1, fill_value=False)
+    delayed = bt.target_position.shift(lag, fill_value=0)
+    early = bt.get("excluded_early", pd.Series(False, index=bt.index))
+    blocked = (
+        (bt.trading_days_to_expiry <= config.flatten_days_before_expiry)
+        | bt.is_soq_settlement
+        | early
+        | early.shift(-1, fill_value=False)
     )
-    # Never fill a lagged signal generated under an expired contract onto the new front contract
-    blocked_close |= bt["contract_code"].ne(bt["contract_code"].shift(lag))
-
-    exec_pos = delayed_pos.mask(blocked_close, 0).astype(int)
-    exec_pos.iloc[-1] = 0  # Liquidate open exposure at end of sample
-    held_pos = exec_pos.shift(1, fill_value=0)
-
-    unsafe_holding_interval = held_pos.ne(0) & (
-        bt["is_soq_settlement"].astype(bool)
-        | bt["is_roll_date"].astype(bool)
-        | bt["contract_code"].ne(bt["contract_code"].shift(1))
-    )
-    if unsafe_holding_interval.any():
-        raise ValueError("Unsafe holding interval across SOQ settlement or contract roll")
-
-    bt["held_position"] = held_pos
-    bt["executed_position_close"] = exec_pos
-
+    # A signal from the expired contract cannot be filled on the next contract.
+    blocked |= bt.contract_code.ne(bt.contract_code.shift(lag))
+    pos = delayed.mask(blocked, 0)
+    pos.iloc[-1] = 0
+    held = pos.shift(fill_value=0)
+    if (
+        held.ne(0)
+        & (
+            bt.is_soq_settlement
+            | bt.is_roll_date
+            | bt.contract_code.ne(bt.contract_code.shift())
+        )
+    ).any():
+        raise ValueError("Unsafe settlement or roll interval")
+    bt["held_position"] = held
+    bt["executed_position_close"] = pos
     if config.spot_leg == "spy":
-        spot_series = bt["spy_close"]
-        cash_div_per_share = bt["spy_dividend"]
+        spot = bt.spy_close
+        div = bt.spy_dividend
     elif config.spot_leg == "index":
-        spot_series = bt["spot_close"]
-        cash_div_per_share = None
+        spot = bt.spot_close
+        div = None
     else:
-        raise ValueError(f"Unknown spot_leg: {config.spot_leg}")
-
-    funding_col_map = {
-        "sofr": "r_sofr_cont",
-        "tbill": "r_tbill_cont",
-        "pricing": "benchmark_rate_cont",
-    }
-    if config.funding not in funding_col_map:
-        raise ValueError(f"Unknown funding option: {config.funding}")
-    funding_rate = bt[funding_col_map[config.funding]]
-
-    fut_series = bt["futures_close"]
-    ref_capital = config.capital
-
-    # Size orders strictly using signal-time prices (`shift(lag)`) so future execution prices cannot leak
-    hedge_ref_price = (bt["fair_futures"] if config.tailed else bt["spot_close"]).shift(lag)
-    raw_units = ref_capital / (50.0 * hedge_ref_price)
-    if config.integer_contracts:
-        sized_units = raw_units.round()
-        if (sized_units[exec_pos != 0] < 1).any():
-            raise ValueError("Insufficient reference capital for 1 whole ES contract")
-    else:
-        sized_units = raw_units
-
-    ideal_contracts = (exec_pos * sized_units).where(exec_pos != 0, 0.0)
-    ideal_shares = (
-        -ideal_contracts * 50.0 * hedge_ref_price / spot_series.shift(lag)
-    ).where(exec_pos != 0, 0.0)
-    if config.integer_contracts and config.spot_leg == "spy":
-        ideal_shares = ideal_shares.round()
-
-    contracts, shares = _apply_rebalance_schedule(
-        exec_pos=exec_pos,
-        ideal_contracts=ideal_contracts,
-        ideal_shares=ideal_shares,
-        rebalance_mode=config.rebalance_mode,
-        threshold_pct=config.rebalance_threshold_pct,
+        raise ValueError("Unknown spot leg")
+    rate = bt[
+        {
+            "sofr": "r_sofr_cont",
+            "tbill": "r_tbill_cont",
+            "pricing": "benchmark_rate_cont",
+        }[config.funding]
+    ]
+    fut = bt.futures_close
+    cap = config.capital
+    contracts, shares = _size_hedge(bt, pos, spot, config)
+    continuing = pos.ne(0) & pos.eq(held)
+    bt["resized"] = continuing & (
+        contracts.ne(contracts.shift()) | shares.ne(shares.shift())
     )
     bt["contracts"] = contracts
     bt["shares"] = shares
-
-    # Daily P&L attribution: cash-leg price change + dividend - calendar-day financing + ES variation
-    cal_dt = bt.index.to_series().diff().dt.days.fillna(0.0) / 365.0
-    if cash_div_per_share is None:
-        cash_div_per_share = spot_series.shift(1) * bt["div_yield_cont"].shift(1) * cal_dt
-
-    funding_spread_dec = (
-        np.where(held_pos < 0, config.borrow_spread_bps, -config.lend_spread_bps) * 1e-4
+    dt = bt.index.to_series().diff().dt.days.fillna(0) / 365
+    if div is None:
+        div = spot.shift() * bt.div_yield_cont.shift() * dt
+    spread = (
+        np.where(held < 0, config.borrow_spread_bps, -config.lend_spread_bps) * 1e-4
     )
-    financing_cost_per_share = spot_series.shift(1) * np.expm1(
-        (funding_rate.shift(1) + funding_spread_dec) * cal_dt
-    )
-
-    gross_pnl_ret = (
-        shares.shift(1) * (spot_series.diff() + cash_div_per_share - financing_cost_per_share)
-        + contracts.shift(1) * 50.0 * fut_series.diff()
-    ) / ref_capital
-    bt["gross_return"] = gross_pnl_ret.where(held_pos != 0, 0.0)
-
-    # Transaction cost applied to absolute share and contract changes at execution closes
-    bt["spot_turnover"] = (shares - shares.shift(1, fill_value=0.0)).abs() * spot_series / ref_capital
+    carry = spot.shift() * np.expm1((rate.shift() + spread) * dt)
+    gross = (
+        shares.shift() * (spot.diff() + div - carry)
+        + contracts.shift() * ES_MULTIPLIER * fut.diff()
+    ) / cap
+    bt["gross_return"] = gross.where(held != 0, 0.0)
+    bt["spot_turnover"] = (shares - shares.shift(fill_value=0)).abs() * spot / cap
     bt["es_turnover"] = (
-        (contracts - contracts.shift(1, fill_value=0.0)).abs() * 50.0 * fut_series / ref_capital
+        (contracts - contracts.shift(fill_value=0)).abs() * ES_MULTIPLIER * fut / cap
     )
-    bt["turnover_units"] = 0.5 * (bt["spot_turnover"] + bt["es_turnover"])
-    bt["cost_drag"] = bt["turnover_units"] * (config.one_way_cost_bps * 1e-4)
-    bt["net_return"] = bt["gross_return"] - bt["cost_drag"]
-
-    if not np.isfinite(bt["net_return"]).all():
-        raise ValueError("Non-finite daily P&L or cost drag encountered in backtest")
-
+    bt["turnover_units"] = (bt.spot_turnover + bt.es_turnover) / 2
+    bt["cost_drag"] = bt.turnover_units * config.one_way_cost_bps * 1e-4
+    bt["net_return"] = bt.gross_return - bt.cost_drag
+    if not np.isfinite(bt.net_return).all():
+        raise ValueError("Missing P&L inputs")
     return equity(bt)
 
 
+def equity(bt):
+    for leg in ("gross", "net"):
+        bt[leg + "_equity"] = (1 + bt[leg + "_return"]).cumprod()
+    bt["running_peak"] = bt.net_equity.cummax().clip(lower=1.0)
+    bt["drawdown"] = bt.net_equity / bt.running_peak - 1
+    return bt
+
+
 def compute_performance_summary(bt_df: pd.DataFrame) -> Dict[str, float]:
-    """Compute annualized return, volatility, Sharpe, Sortino, drawdown, and trade statistics."""
+    """Compute institutional tear-sheet metrics for a completed backtest DataFrame."""
     gross_r = bt_df["gross_return"]
     net_r = bt_df["net_return"]
     n_days = len(bt_df)
@@ -356,36 +310,38 @@ def compute_performance_summary(bt_df: pd.DataFrame) -> Dict[str, float]:
         float((net_r.mean() * ann_factor) / net_vol) if net_vol > 1e-12 else 0.0
     )
 
-    downside_r = net_r.clip(upper=0.0)
+    downside = net_r.clip(upper=0)
     downside_vol = (
-        float(np.sqrt((downside_r**2).mean() * ann_factor)) if len(downside_r) > 0 else 0.0
+        float(np.sqrt((downside**2).mean() * ann_factor)) if len(downside) > 0 else 0.0
     )
     sortino = (
-        float((net_r.mean() * ann_factor) / downside_vol) if downside_vol > 1e-12 else 0.0
+        float((net_r.mean() * ann_factor) / downside_vol)
+        if downside_vol > 1e-12
+        else 0.0
     )
 
     max_dd = float(bt_df["drawdown"].min())
     calmar = float(net_ann_ret / abs(max_dd)) if abs(max_dd) > 1e-12 else 0.0
 
-    held_pos = bt_df["held_position"]
-    is_active = held_pos.ne(0)
-    time_in_market_pct = float(is_active.mean() * 100.0)
+    active_mask = bt_df["held_position"] != 0
+    time_in_market_pct = float(active_mask.mean() * 100.0)
 
-    # Attribute entry cost (charged at t-1 close before first active holding day) + holding/exit costs
-    trade_starts = is_active & ~is_active.shift(1, fill_value=False)
-    trade_ids = trade_starts.cumsum()
-    attributed_daily_net = (
-        bt_df["gross_return"]
-        - bt_df["cost_drag"]
-        - bt_df["cost_drag"].shift(1, fill_value=0.0).where(trade_starts, 0.0)
+    # Identify discrete trade episodes (contiguous non-zero held_position blocks)
+    pos = bt_df["held_position"]
+    active = pos.ne(0)
+    starts = active & ~active.shift(fill_value=False)
+    ids = starts.cumsum()
+    per_day = (
+        bt_df.gross_return
+        - bt_df.cost_drag
+        - bt_df.cost_drag.shift(fill_value=0).where(starts, 0)
     )
-    net_trade_pnls = attributed_daily_net[is_active].groupby(trade_ids[is_active]).sum().tolist()
-    holding_lengths = trade_ids[is_active].value_counts().tolist()
-
+    net_trade_pnls = per_day[active].groupby(ids[active]).sum().tolist()
+    holding_lengths = ids[active].value_counts().tolist()
     n_trades = len(net_trade_pnls)
-    total_cost_bps = float(bt_df["cost_drag"].sum() * 1e4)
+    total_cost_bps = float(bt_df.cost_drag.sum() * 1e4)
     win_rate_pct = (
-        float(sum(1 for pnl in net_trade_pnls if pnl > 0.0) / n_trades * 100.0)
+        float(sum(1 for p in net_trade_pnls if p > 0.0) / n_trades * 100.0)
         if n_trades > 0
         else 0.0
     )
@@ -394,6 +350,8 @@ def compute_performance_summary(bt_df: pd.DataFrame) -> Dict[str, float]:
     return {
         "trading_days": float(n_days),
         "num_trades": float(n_trades),
+        "resize_days": int(bt_df.resized.sum()),
+        "resize_cost_bps": float(bt_df.loc[bt_df.resized, "cost_drag"].sum() * 1e4),
         "time_in_market_pct": time_in_market_pct,
         "avg_holding_days": avg_hold_days,
         "win_rate_pct": win_rate_pct,
@@ -418,19 +376,19 @@ def run_cost_and_lag_sensitivity(
     lags: Tuple[int, ...] = (0, 1),
 ) -> pd.DataFrame:
     """
-    Evaluate strategy sensitivity across transaction cost assumptions and execution lags
-    (0 = look-ahead diagnostic upper bound; 1 = next-session close fill).
+    Evaluate strategy robustness across transaction cost assumptions and execution lags
+    (0 = look-ahead diagnostic, 1 = next session close).
     """
     rows = []
     for lag in lags:
-        for cost_bps in cost_bps_grid:
-            cfg = replace(base_config, one_way_cost_bps=cost_bps, execution_lag_days=lag)
-            bt_res = run_backtest(priced_df, cfg)
-            stats = compute_performance_summary(bt_res)
+        for c_bps in cost_bps_grid:
+            cfg = replace(base_config, one_way_cost_bps=c_bps, execution_lag_days=lag)
+            bt = run_backtest(priced_df, cfg)
+            stats = compute_performance_summary(bt)
             rows.append(
                 {
                     "execution_lag_days": lag,
-                    "one_way_cost_bps": cost_bps,
+                    "one_way_cost_bps": c_bps,
                     "num_trades": int(stats["num_trades"]),
                     "net_ann_return_pct": stats["net_ann_return_pct"],
                     "ann_volatility_pct": stats["ann_volatility_pct"],
@@ -451,16 +409,16 @@ if __name__ == "__main__":
     print("=== ANNUAL PRICING & IMPLIED REPO SUMMARY (2022-2026) ===")
     print(summarize_pricing_by_year(priced).round(2).to_string())
 
-    for strat_mode in ("zscore_mean_reversion", "no_arbitrage_band"):
+    for mode in ("zscore_mean_reversion", "no_arbitrage_band"):
         cfg = BacktestConfig(
-            strategy_mode=strat_mode, one_way_cost_bps=1.0, execution_lag_days=1
+            strategy_mode=mode, one_way_cost_bps=1.0, execution_lag_days=1
         )
         bt_res = run_backtest(priced, cfg)
         summary = compute_performance_summary(bt_res)
-        print(f"\n=== BACKTEST SUMMARY ({strat_mode}, lag=1d, fixed sizing, cost=1.0 bps) ===")
-        for metric_name, metric_val in summary.items():
-            print(f"  {metric_name:26s}: {metric_val:8.2f}")
+        print(f"\n=== BACKTEST SUMMARY ({mode}, lag=1d, one_way_cost=1.0 bps) ===")
+        for k, v in summary.items():
+            print(f"  {k:26s}: {v:8.2f}")
 
     print("\n=== COST & EXECUTION LAG SENSITIVITY (Z-Score Strategy) ===")
-    sens_table = run_cost_and_lag_sensitivity(priced)
-    print(sens_table.round(2).to_string(index=False))
+    sens = run_cost_and_lag_sensitivity(priced)
+    print(sens.round(2).to_string(index=False))

@@ -1,141 +1,91 @@
-# ES Basis Quant: S&P 500 E-mini Fair-Value, Implied Financing & Basis Arbitrage Research
+# ES Basis Quant
 
-[![Offline Regression Tests](https://github.com/ericshin351/es-basis-quant/actions/workflows/test.yml/badge.svg)](https://github.com/ericshin351/es-basis-quant/actions/workflows/test.yml)
+[![Tests and research](https://github.com/ericshin351/es-basis-quant/actions/workflows/test.yml/badge.svg)](https://github.com/ericshin351/es-basis-quant/actions/workflows/test.yml)
+[Live dashboard](https://es-basis-quant-nhqsbgojbtnnaqwbzi7web.streamlit.app/) · [Research note](docs/quant_research_memo.md) · [Dashboard setup](#run-the-dashboard) · [Rebalancing results](results/rebalancing.csv) · [Daily ledger downloads](https://github.com/ericshin351/es-basis-quant/actions/workflows/test.yml)
 
-How much of an apparent S&P 500 E-mini futures (`ES=F`) cost-of-carry pricing discrepancy survives **next-session execution latency**, **tradable ETF cash-leg substitution (`SPY`)**, **discrete contract rounding**, and **realistic financing and transaction costs**?
+**Does a gap between the S&P 500 and E-mini futures survive execution costs?** This project estimates the financing rate implied by ES futures, then tests two trading rules against a theoretical index hedge and an SPY hedge with whole futures contracts.
 
-This repository provides an end-to-end quantitative research, simulation, and interactive analytics framework studying CME E-mini S&P 500 basis dynamics across **1,250 NYSE sessions (2022-01-03 through 2026-12-24)** using daily Yahoo Finance market snapshots and FRED reference rates.
+Across 1,250 sessions from January 3, 2022 to December 24, 2026, the band strategy earned **+0.185% annualized** with the index model and **−0.239%** with SPY. Both SPY rules lost money under all three rebalancing policies. The index comparison changes both the cash instrument and the rounding convention. These simulations cannot isolate a single cause for the gap.
 
-**Live Interactive Dashboard:** [es-basis-quant.streamlit.app](https://es-basis-quant-nhqsbgojbtnnaqwbzi7web.streamlit.app/) · **Full Research Note:** [docs/quant_research_memo.md](docs/quant_research_memo.md) · **Summary Tables:** [Pricing](results/pricing.csv) · [Robustness Checks](results/checks.csv) · [Latency-Cost Grid](results/grid.csv) · [Walk-Forward](results/walk.csv)
+![Net Sharpe estimates with 95% confidence intervals for the two strategies and two cash legs](docs/sharpe.svg)
 
----
+## How the experiment works
 
-## Key Engineering & Quantitative Highlights
+- **Align the data.** Use XNYS sessions to distinguish holidays from missing quotes. Filter 20 settlement dates and 11 early closes. Retain the value dates of lagged funding inputs for inspection.
+- **Estimate fair value.** Infer financing from the observed futures premium, time to expiry and trailing SPY distributions. Compare the premium with asymmetric borrowing and lending bounds.
+- **Simulate execution.** Form signals at the close and trade the following session. Apply integer ES contracts, SPY ex-date distributions, calendar-day financing and separate turnover for each leg. Close positions by two sessions before expiry.
+- **Measure uncertainty.** Compare 2,000 circular block resamples, HAC estimates, within-contract AR(1) and ADF diagnostics, plus retrospective annual walk-forward tests. [Methods and limitations](docs/quant_research_memo.md)
 
-1. **Exchange-Calendar & Settlement Timestamp Hygiene (`src/data_loader.py`)**
-   - Uses the official NYSE session calendar (`exchange_calendars` `XNYS`) to resolve holiday-shifted CME quarterly expirations (e.g., **Juneteenth 2026-06-19 → Thursday 2026-06-18**) without mistaking missing vendor quotes for holidays.
-   - Masks all **20 quarterly 9:30 a.m. ET Special Opening Quotation (`SOQ`)** settlement sessions and **11 NYSE 1:00 p.m. early-close half-days** from pricing signals to avoid mixing asynchronous intraday settlement prints with 4:00 p.m. cash closes.
-2. **Publication-Lagged Rates & Trailing Dividend Proxy (`src/data_loader.py`, `src/pricing.py`)**
-   - Enforces a next-business-day publication lag (`T+1` NY Fed convention) on `SOFR` and `DGS3MO` so signals never read same-day unpublished reference rates, and supports external tenor-matched OIS zero curves (`attach_ois`).
-   - Estimates continuous dividend yield $q_t$ from trailing 365-day realized `SPY` cash distributions plus `SPY`'s `9.45 bps` annual expense ratio. *(Note: Within daily vendor data, unverified intraday quote timestamps and historical series revisions remain inherent limitations.)*
-3. **Tradable `SPY` Whole-Contract Simulation & Three Rebalancing Policies (`src/backtest.py`)**
-   - Compares a fractional theoretical S&P 500 index leg against a tradable **`SPY` cash leg** incorporating ex-date distributions and **whole `ES` contract ($50 multiplier) + whole-share rounding** on `$10M` reference capital.
-   - Implements **McDonald's Tailed Futures Hedge** ($h_t = S_t / F_t^*$) and three configurable position-rebalancing policies: **`fixed`** (default: locks units at entry until exit), **`threshold`** (rebalances on $\ge 2\%$ notional drift), and **`daily`** (resizes every session).
-4. **Autocorrelation-Robust Inference & Reproducible CI (`src/research.py`, `.github/workflows/test.yml`)**
-   - Computes 2,000-draw circular block-bootstrap (20-session blocks) 95% Sharpe confidence intervals, Newey-West HAC (10 lags) mean $t$-statistics and market beta regressions, within-contract AR(1) / Ljung-Box / ADF diagnostics, parameter-grid PSR/DSR approximations, and annual walk-forward checks.
-5. **Interactive Streamlit Analytics Dashboard (`app.py`)**
-   - Four-tab Plotly web application for exploring no-arbitrage channels, implied financing regimes, strategy equity/drawdown tear-sheets, and latency-cost decay surfaces.
+## The implied financing cycle
 
----
+The mean spread over SOFR rose from 13.66 bp in 2022 to 66.58 bp in 2024. It narrowed in 2025 and widened again in 2026. Maturity and dividend assumptions affect the estimates.
 
-## Headline Empirical Results (2022–2026)
+| Year | Eligible days | Mean basis, points | SOFR | Implied rate | Spread over SOFR | Inside band |
+|---|---:|---:|---:|---:|---:|---:|
+| 2022 | 246 | 1.51 | 1.64% | 1.77% | 13.66 bp | 82.93% |
+| 2023 | 244 | 19.85 | 5.07% | 5.39% | 32.00 bp | 83.61% |
+| 2024 | 245 | 29.98 | 5.23% | 5.90% | 66.58 bp | 62.45% |
+| 2025 | 243 | 26.11 | 4.31% | 4.70% | 38.31 bp | 89.71% |
+| 2026 | 241 | 28.39 | 3.77% | 4.30% | 53.13 bp | 70.54% |
 
-### 1. Annual Cost-of-Carry & Implied Financing Regimes (`results/pricing.csv`)
+[Annual estimates](results/pricing.csv) use all eligible days for basis and SOFR. Implied rates and spreads require at least seven calendar days to expiry. The spread averages matched daily differences, so subtracting the displayed annual means can give a different result.
 
-Evaluated across `1,219` eligible sessions (`1,250` total `XNYS` sessions minus `20` SOQ settlements and `11` early closes):
+## What changes when positions stay fixed?
 
-| Year | Eligible Days | Mean Spot | Mean Basis (pts) | SOFR (%) | 3M T-Bill (%) | Div. Yield (%) | Implied Repo (%) | **Spread vs. SOFR (bps)** | Days Inside No-Arb Band* |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **2022** | 246 | 4,100.97 | +1.51 | 1.64% | 2.06% | 1.55% | 1.77% | **+13.66** | 82.93% |
-| **2023** | 244 | 4,280.42 | +19.85 | 5.07% | 5.24% | 1.60% | 5.39% | **+32.00** | 83.61% |
-| **2024** | 245 | 5,420.78 | +29.98 | 5.23% | 5.15% | 1.34% | 5.90% | **+66.58** | 62.45% |
-| **2025** | 243 | 6,209.97 | +26.11 | 4.31% | 4.19% | 1.25% | 4.70% | **+38.31** | 89.71% |
-| **2026** | 241 | 7,297.24 | +28.39 | 3.77% | 3.89% | 1.11% | 4.30% | **+53.13** | 70.54% |
+The default locks both quantities at entry. The daily policy recalculates them each session. The 5% threshold policy resets both only when the ES reference notional drifts more than 5% from the target. The following SPY simulations share a $10 million reference notional, next-session execution and a 1 bp one-way pair cost.
 
-*\*Baseline no-arbitrage band assumes `SOFR + 40 bps` borrowing rate, `SOFR - 20 bps` short-proceeds rate, and `4.0 bps` round-trip execution buffer. Spreads over overnight `SOFR` reflect term-structure expectations, dividend-forecast differences, and market intermediation frictions jointly; daily price data alone do not isolate dealer balance-sheet demand.*
+| Rule | Sizing | Resize days | Total costs, bp | Net annual return | Net Sharpe | Max drawdown |
+|---|---|---:|---:|---:|---:|---:|
+| Z-score | Fixed | 0 | 121.87 | −0.190% | −0.228 | −1.329% |
+| Z-score | Daily | 419 | 125.08 | −0.202% | −0.239 | −1.383% |
+| Z-score | Threshold | 6 | 122.26 | −0.188% | −0.224 | −1.332% |
+| Band | Fixed | 0 | 104.58 | −0.239% | −0.338 | −1.589% |
+| Band | Daily | 584 | 108.74 | −0.275% | −0.389 | −1.747% |
+| Band | Threshold | 10 | 105.13 | −0.256% | −0.361 | −1.669% |
 
-### 2. Next-Session Delayed Execution Backtest (`results/checks.csv`)
+Resize days exclude entry and exit. Total costs cover the whole sample. Both rules kept the same trade counts across policies (61 Z-score and 52 band). Changes in exposure affect gross returns as well as costs. [Full comparison](results/rebalancing.csv) · [Cost and execution lag](results/grid.csv) · [Robustness checks](results/checks.csv)
 
-Signals are observed after session $t$'s close and filled at session $t+1$'s close (`execution_lag_days = 1`), with `1.0 bp` one-way pair transaction cost, `fixed` entry sizing on `$10M` reference notional, and mandatory flattening at least 2 sessions prior to quarterly settlement:
+## Run the dashboard
 
-| Cash Leg & Sizing | Strategy Rule | Trades | Net Annual Return | Net Sharpe | **95% Block-Bootstrap CI** | Max Drawdown | Cost Drag (bps) |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **SPY, whole contracts** | Z-Score Mean-Reversion | 61 | −0.190% | **−0.228** | `[−0.764, +0.046]` | −1.329% | 121.9 |
-| **SPY, whole contracts** | No-Arbitrage Band | 52 | −0.239% | **−0.338** | `[−0.753, +0.178]` | −1.589% | 104.6 |
-| **Index, fractional** | Z-Score Mean-Reversion | 61 | −0.014% | **−0.033** | `[−0.486, +0.424]` | −0.768% | 121.9 |
-| **Index, fractional** | No-Arbitrage Band | 52 | +0.185% | **+0.382** | `[+0.005, +0.756]` | −0.324% | 104.4 |
+Use Python 3.12 for the tested environment. From the repository root on macOS or Linux, run the following commands. The included snapshot supports offline analysis after installation.
 
-- **Practical Takeaway:** Both tradable `SPY` simulations lost money after a 1-session execution delay and `1.0 bp` one-way pair cost, and their 95% block-bootstrap intervals comfortably span zero. Switching from `fixed` entry sizing to `threshold` (`2%`) or `daily` dynamic resizing adds only `2.6%–4.0%` (`~3–4 bps`) in cumulative 5-year cost drag and leaves all qualitative conclusions unchanged.
-
-### 3. Execution Latency & Cost Sensitivity (`results/grid.csv`, Z-Score Rule)
-
-| Cash Leg | Execution Mode | One-Way Cost (bps) | Net Annual Return | Ann. Vol | **Net Sharpe** | Max Drawdown |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| **Index (Theoretical)** | `Lag = 0D` *(Look-ahead diagnostic)* | `0.0` | +0.847% | 0.393% | **+2.149** | −0.193% |
-| **Index (Theoretical)** | `Lag = 0D` *(Look-ahead diagnostic)* | `1.0` | +0.591% | 0.382% | **+1.544** | −0.203% |
-| **Index (Theoretical)** | `Lag = 1D` *(Next-session close)* | `0.0` | +0.232% | 0.391% | **+0.594** | −0.367% |
-| **Index (Theoretical)** | `Lag = 1D` *(Next-session close)* | `1.0` | −0.014% | 0.402% | **−0.033** | −0.768% |
-| **SPY (Whole Contracts)** | `Lag = 0D` *(Look-ahead diagnostic)* | `1.0` | +0.082% | 0.649% | **+0.129** | −0.507% |
-| **SPY (Whole Contracts)** | `Lag = 1D` *(Next-session close)* | `1.0` | −0.190% | 0.822% | **−0.228** | −1.329% |
-
-*Daily vendor closes cannot establish synchronized intraday fills; `Lag = 0D` conditions on the closing observation at the assumed fill timestamp and is reported strictly as a diagnostic upper bound.*
-
----
-
-## Quickstart (Offline Reproducible with Bundled Snapshot)
-
-Requires **Python 3.12** (pinned in `.python-version`). Run from the repository root:
-
-```bash
+```sh
 python3.12 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-
-# 1. Run all 19 offline unit, regression, and headless dashboard tests
 python -m pytest -q
-
-# 2. Run CLI pricing & backtest summary (defaults to theoretical index leg)
-python -m src.backtest
-
-# 3. Reproduce all statistical inference tables & local daily ledgers under results/
 python -m src.research
-
-# 4. Launch interactive Streamlit dashboard (defaults to tradable SPY leg)
 streamlit run app.py
 ```
 
-*(Optional)* Refreshing the dataset via `python -m src.data_loader` requires live network access to Yahoo Finance and FRED and updates `data/processed/es_basis_daily.csv` through the previous New York date, which may alter historical summary figures.
+Open the local Streamlit URL. Choose **Rebalancing** in the sidebar and **Rebalancing, Latency & Costs** to compare all three policies at 1×. The selected policy controls the performance panel and cost grid. The dashboard starts with SPY. The optional `python -m src.backtest` CLI defaults to the index.
 
----
+### Deploy on Streamlit Community Cloud
 
-## Cloud Deployment (Streamlit Community Cloud)
+1. Sign in to [Community Cloud](https://share.streamlit.io/) and create an app from the GitHub repository.
+2. Select the branch containing this version and set the entry point to `app.py`.
+3. In **Advanced settings**, select Python **3.12**, then deploy. [Official deployment instructions](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
 
-1. Sign in to [share.streamlit.io](https://share.streamlit.io/) with your GitHub account.
-2. Click **Create app** → select repository `ericshin351/es-basis-quant`, branch `main`, and main file path `app.py` (Python `3.12` is automatically detected via `.python-version`).
-3. Click **Deploy** to publish a live interactive dashboard URL.
+### Reproduce the research
 
----
+`python -m src.research` rebuilds the summaries and four fixed-policy ledgers in `results/daily/`. Git ignores the ledgers. To download them, open a successful [Actions run](https://github.com/ericshin351/es-basis-quant/actions/workflows/test.yml) for this version and select **daily-ledgers** under **Artifacts**. Retention is 30 days. The workflow reads [.python-version](.python-version) through [setup-python](https://github.com/actions/setup-python).
 
-## Repository Structure
+The optional `python -m src.data_loader` refresh requires internet access and replaces the local snapshot through yesterday in New York. The tables and figure above describe the committed snapshot.
+
+## Project structure
 
 ```text
-es-basis-quant/
-├── .github/workflows/test.yml          # Offline CI test suite & downloadable daily ledger artifacts
-├── .python-version                     # Pins Python 3.12 for local tools & Streamlit Cloud
-├── LICENSE                             # MIT open-source license
-├── app.py                              # Interactive 4-tab Streamlit + Plotly analytics dashboard
-├── data/
-│   ├── raw/                            # Local cache for raw Yahoo Finance & FRED downloads
-│   └── processed/es_basis_daily.csv    # Validated 1,250-session dataset (2022-01-03 to 2026-12-24)
-├── docs/
-│   └── quant_research_memo.md          # Detailed methodology, inference & limitations research note
-├── results/                            # Concise reproducible summary CSVs (daily ledgers built locally/CI)
-│   ├── pricing.csv                     # Annual carry & implied financing summary
-│   ├── checks.csv                      # Specification, rebalancing & bootstrap CI robustness table
-│   ├── grid.csv                        # Latency x transaction-cost sensitivity grid
-│   ├── ar.csv                          # Within-contract AR(1) persistence & Ljung-Box diagnostics
-│   ├── adf.csv                         # Contract-level ADF stationarity checks
-│   ├── parameters.csv                  # Z-score window x entry grid with IID PSR/DSR
-│   └── walk.csv                        # Annual fixed vs. expanding walk-forward results
-├── src/
-│   ├── data_loader.py                  # XNYS calendar, SOQ/early-close flags & lagged FRED/SPY loaders
-│   ├── pricing.py                      # Cost-of-carry, implied financing, OIS & no-arbitrage bounds
-│   ├── backtest.py                     # Index/SPY simulator with fixed, threshold & daily rebalancing
-│   └── research.py                     # Block bootstrap, Newey-West HAC, AR/ADF & walk-forward runner
-├── tests/
-│   ├── test_app_smoke.py               # Headless Streamlit AppTest rendering & widget checks
-│   ├── test_data_loader.py             # Calendar, Juneteenth shift & contract-schedule tests
-│   ├── test_pricing_and_backtest.py    # Pricing inversion, SOQ masking & synthetic P&L tests
-│   └── test_regressions.py             # Rate lags, rebalancing modes, early closes & OIS curve tests
-└── requirements.txt                    # Python 3.12 package dependencies
+app.py                       Streamlit controls and Plotly charts
+src/
+  data_loader.py             Market data, publication lag and expiry calendar
+  pricing.py                 Fair value, financing inversion and bands
+  backtest.py                Signals, quantities, execution and costs
+  research.py                Scenario grids, inference and annual folds
+data/processed/              Daily market snapshot
+results/                     Compact research summaries
+docs/                        Methods, limitations and Sharpe figure
+tests/                       Calendar, execution and dashboard regression tests
+.github/workflows/test.yml   Python tests, research run and ledger upload
 ```
+
+[MIT License](LICENSE)

@@ -1,61 +1,72 @@
-# Quantitative Research Note: S&P 500 E-mini Futures Basis, Funding Proxies & the Cost of Delayed Execution
+# ES basis, funding proxies and the cost of delayed execution
 
-**Sample:** January 3, 2022 – December 24, 2026 ($N = 1,250$ `XNYS` equity sessions across 20 CME quarterly contract cycles; $1,219$ eligible signal sessions after excluding $20$ SOQ settlements and $11$ early closes)  
-**Instruments:** CME E-mini S&P 500 Futures (`ES=F`), S&P 500 Index (`^GSPC`), SPDR S&P 500 ETF (`SPY`), Overnight `SOFR`, and 3-Month US Treasury Yield (`DGS3MO`)
+## What the observations support
 
----
+We estimated equity financing from daily S&P 500 futures prices, then traded the same signal dates under different hedge policies. The default fixes entry quantities, executes one session after the signal and charges 1 bp per one-way pair. The sample spans 1,250 sessions from 2022-01-03 to 2026-12-24.
 
-## 1. Executive Summary: What the Observations Support
+| Cash leg | Signal | Net annual excess return | Net Sharpe | 95% block interval | HAC t for mean |
+|---|---|---:|---:|---:|---:|
+| Index | Z-score | −0.014% | −0.033 | [−0.486, 0.424] | −0.13 |
+| Index | Band | +0.185% | +0.382 | [0.005, 0.756] | +1.70 |
+| SPY | Z-score | −0.190% | −0.228 | [−0.764, 0.046] | −1.48 |
+| SPY | Band | −0.239% | −0.338 | [−0.753, 0.178] | −1.05 |
 
-1. **Delayed Execution & Cash-Leg Substitution Eliminate Apparent Daily Arbitrage:** Under a one-session execution delay (`execution_lag_days = 1`), `1.0 bp` one-way pair transaction cost, and `fixed` entry sizing on `$10M` reference notional, the theoretical fractional-index no-arbitrage band rule earned **`+0.185%`** annualized (`Net Sharpe +0.382`, 95% block-bootstrap CI `[+0.005, +0.756]`), whereas the Z-score rule earned **`−0.014%`** (`Net Sharpe −0.033`, CI `[−0.486, +0.424]`). Replacing the untradable cash index with tradable **`SPY` shares and whole `ES` contracts** produced **`−0.239%`** (`Net Sharpe −0.338`, CI `[−0.753, +0.178]`) for the band rule and **`−0.190%`** (`Net Sharpe −0.228`, CI `[−0.764, +0.046]`) for the Z-score rule. See full estimates in [results/checks.csv](../results/checks.csv) (daily ledgers are generated locally via `python -m src.research` or downloadable from CI artifacts). No daily vendor observation establishes a riskless arbitrage trade.
-2. **Tail Event & Quote-Convention Sensitivity on Cash-ETF Substitution:** The `SPY` band simulation lost **`1.088%`** on **April 10, 2025** alone. On April 9, `SPY` closed at `548.62` while `^GSPC` closed at `5,456.90`, and their subsequent daily percentage changes diverged sharply during extreme market volatility. Those observations are retained without ex-post filtering. Daily snapshots alone cannot disentangle ETF closing-auction vs. index-constituent aggregation timing, late-session liquidity shocks, quote conventions, and genuine ETF tracking differences. Notably, all 20 observed `SPY` quarterly ex-dividend dates in this sample coincide with excluded quarterly settlement Fridays, so baseline runs accrue zero live `SPY` distributions during active windows (ex-date dividend accounting is verified separately via regression tests).
-3. **Invariance Across Rebalancing Policies:** Switching from entry-locked sizing (`fixed`) to `2%`-drift `threshold` rebalancing or `daily` dynamic resizing increases 5-year cumulative transaction costs by only **`2.6%–4.0%`** (`~3.2–4.2 bps` total) and shifts annualized Sharpe ratios by at most `0.05` across all specifications.
+Only the fixed index band has a bootstrap interval entirely above zero, with a lower endpoint of 0.005. Its HAC mean t-statistic is below the conventional two-sided 5% normal cutoff of 1.96. The daily and threshold index band intervals both include zero. These unadjusted comparisons across related specifications provide limited evidence of a persistent edge. Both SPY intervals include zero under every sizing policy. [Results by policy](../results/rebalancing.csv)
 
----
+The mean implied financing spread peaked at 66.58 bp in 2024. That year, 62.45% of eligible observations were inside the pricing band. The [annual table](../README.md#the-implied-financing-cycle) uses matched observations for the spread and a broader sample for the SOFR column.
 
-## 2. Information Timing, Calendar Hygiene & Pricing Model
+### A large loss on April 10, 2025
 
-### 2.1 Data Timing & Limitations
+The fixed SPY band lost 1.088% on April 10, 2025 alone. On April 9 SPY closed at 548.62 and the index at 5,456.90. Their next daily changes diverged substantially. We retained those observations. Daily data alone cannot distinguish tracking differences, quote timing and execution effects. All 20 observed SPY ex-dates coincide with excluded settlement days, so the baseline earns no SPY distributions. The distribution accounting is tested separately with a synthetic cash flow.
 
-- **Market & Reference Series:** Inputs are unadjusted Yahoo Finance daily closes for `ES=F`, `^GSPC`, and `SPY`, `SPY` corporate-action cash distributions, and FRED [SOFR](https://fred.stlouisfed.org/series/SOFR) and [DGS3MO](https://fred.stlouisfed.org/series/DGS3MO) rate series (`^VIX` is loaded solely for regime visualization).
-- **Publication-Lagged Funding Rates:** Following the [New York Fed reference-rate publication convention](https://www.newyorkfed.org/markets/reference-rates/additional-information-about-reference-rates) (where overnight `SOFR` is published the next business morning around 8:00 a.m. ET), `add_rates` aligns each equity session strictly with the observation *preceding* the latest non-missing rate date on or before that session (`age` validated within `[1, 7]` calendar days). This mitigates identifiable publication look-ahead within daily data, though exact intraday timestamps and historical FRED/vendor vintage revisions remain unverified.
-- **Exchange Calendar & Asynchronous Session Exclusions:** Official `XNYS` sessions (`exchange_calendars`) govern holiday-adjusted CME final settlement dates (3rd Friday of Mar/Jun/Sep/Dec, or preceding session such as **Juneteenth 2026-06-18**), ensuring missing vendor quotes are never misclassified as holidays. Continuous `ES=F` is assumed to switch front contracts after quarterly settlement; live trading requires contract-specific exchange feeds. Because `ES=F` records the **9:30 a.m. ET Special Opening Quotation (`SOQ`)** on settlement Fridays and liquidity/close timing differs on **1:00 p.m. ET early-close sessions**, the baseline masks all `20` settlement dates and `11` early closes from pricing signals and exits positions ahead of both.
+## Information and pricing
 
-### 2.2 Cost-of-Carry, Implied Financing & Asymmetric No-Arbitrage Channel
+- Inputs are unadjusted Yahoo Finance closes for ES=F, ^GSPC and SPY, SPY actions, and the [SOFR](https://fred.stlouisfed.org/series/SOFR) and [DGS3MO](https://fred.stlouisfed.org/series/DGS3MO) series. VIX is for display. Revisions can enter historical downloads.
+- The loader uses the observation before the latest nonmissing rate date on or before each equity session. This approximates next-business-day availability and can be conservative at the feed boundary. See the [New York Fed publication convention](https://www.newyorkfed.org/markets/reference-rates/additional-information-about-reference-rates). The value dates are stored and stale inputs rejected. Actual intraday publication timestamps and vintage data remain unverified.
+- Assume the Yahoo front contract changes after quarterly settlement. XNYS sessions proxy the settlement calendar. Expiry is the third Friday or preceding session. Check the vendor mapping against contract-specific data before trading. The snapshot excludes 20 settlement days and 11 early closes from pricing signals. The strategy exits before early closes. The include_early comparison relaxes that rule.
+- With maturity T in years, fair value is S exp((r−q)T). The dividend estimate q is log(1 + trailing 365-day SPY distributions / SPY close + 0.000945). Implied financing is q + log(F/S)/T for at least seven calendar days remaining. A spread over overnight rates can reflect the yield curve, dividend forecasting and market frictions. These data do not establish dealer constraints as the cause.
+- Default r is a flat SOFR proxy. The term_proxy scenario linearly blends overnight SOFR and three-month Treasury rates over 91 days. This mixes instruments. To evaluate genuine OIS inputs, supply data/ois.csv with availability dates in the first column, integer tenor days as headers spanning 1 to 100 or more, and continuously compounded annual decimal zero rates. The research command interpolates prior available curves and rejects stale or incomplete coverage. No historical OIS curve is bundled. The default cash funding input is SOFR plus 40 bp for borrowing or less 20 bp for lending. It can be selected independently.
 
-With annualized time-to-maturity $\tau_t = (T - t)/365$, continuously compounded funding proxy $r_t$, and trailing dividend yield estimate $q_t = \ln(1 + D_{\text{SPY}, 365, t} / P_{\text{SPY}, t} + 0.000945)$, frictionless fair value and implied financing ($\tau_t \ge 7/365$) are:
+## Execution and attribution
 
-$$F_{t,T}^* = S_t e^{(r_t - q_t)\tau_t}, \qquad r_{\text{implied}, t} = q_t + \frac{1}{\tau_t}\ln\!\left(\frac{F_t}{S_t}\right)$$
+With spot index $S$, observed ES futures price $F$, continuous rate $r$, dividend estimate $q$ and years to expiry $T$, the model computes
 
-| Year | Eligible Days | Mean Spot | Mean Basis (pts) | SOFR (%) | 3M T-Bill (%) | Div. Yield (%) | Implied Repo (%) | Spread vs. SOFR (bps) | Inside Band (%) |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **2022** | 246 | 4,100.97 | +1.51 | 1.64% | 2.06% | 1.55% | 1.77% | +13.66 | 82.93% |
-| **2023** | 244 | 4,280.42 | +19.85 | 5.07% | 5.24% | 1.60% | 5.39% | +32.00 | 83.61% |
-| **2024** | 245 | 5,420.78 | +29.98 | 5.23% | 5.15% | 1.34% | 5.90% | +66.58 | 62.45% |
-| **2025** | 243 | 6,209.97 | +26.11 | 4.31% | 4.19% | 1.25% | 4.70% | +38.31 | 89.71% |
-| **2026** | 241 | 7,297.24 | +28.39 | 3.77% | 3.89% | 1.11% | 4.30% | +53.13 | 70.54% |
+$$F^*=S e^{(r-q)T}, \qquad r_{implied}=q+\log(F/S)/T, \qquad m=10^4(F-F^*)/S.$$
 
-- **Interpretation of Implied Financing Spreads:** Observed spreads of $r_{\text{implied}, t}$ over overnight `SOFR` averaged `+40.7 bps` across eligible sessions (`+13.7 bps` in 2022 to `+66.6 bps` in 2024). While consistent with industry commentary on synthetic equity financing costs, a spread over overnight `SOFR` simultaneously reflects **term-rate expectations over $\tau_t$**, **differences between trailing and forward dividend expectations**, and **market intermediation frictions**. Flat `SOFR` is used as the baseline proxy; `term_proxy` linearly blends `SOFR` and `DGS3MO` over 91 days (mixing overnight secured and Treasury instruments), while `attach_ois` supports genuine tenor-matched OIS zero curves via `data/ois.csv` when available.
+The Z-score standardizes $m$ against its rolling mean and sample standard deviation. The band uses the two bounds below, with $c=0.0004$.
 
-With fixed signal buffer $c = 4\text{ bps}$, cash borrowing spread $s_{\text{borrow}} = +40\text{ bps}$, and short-proceeds haircut $s_{\text{lend}} = -20\text{ bps}$, the structural no-arbitrage bounds are:
+$$F^+=S(1+c)e^{(r+0.004-q)T}, \qquad F^-=S(1-c)e^{(r-0.002-q)T}.$$
 
-$$F_t^+ = S_t (1 + c) e^{(r_t + 0.0040 - q_t)\tau_t}, \qquad F_t^- = S_t (1 - c) e^{(r_t - 0.0020 - q_t)\tau_t}$$
 
----
+Z uses 40 eligible observations including the signal close. Enter short basis above 1.5 and exit at or below 0.25. Enter long basis below −1.5 and exit at or above −0.25. Overshoots count. The band rule enters above S(1+c) exp((r+0.004−q)T) or below S(1−c) exp((r−0.002−q)T), with c = 4 bp as a fixed round-trip signal buffer. Exit on crossing fair value. Execution costs are varied independently to isolate cost sensitivity.
 
-## 3. Execution Mechanics, Sizing & P&L Attribution
+Orders use signal-time prices. Flatten at least two trading sessions before expiry and liquidate at the sample end. No roll return is earned. The SPY simulation sizes whole [ES contracts](https://www.cmegroup.com/markets/equities/sp/e-mini-sandp500/specs.html) using $10 million divided by 50 times fair value, rounded to the nearest contract. Match shares to the resulting hedge notional. The index case uses fractional units. The untailed comparison substitutes the spot index for fair value in sizing.
 
-- **Signal Rules:** The Z-score strategy computes a 40-eligible-session rolling mean and standard deviation of $(F_t - F_t^*)/S_t$ (requiring a full 40-observation window), entering short basis above `+1.5` (exiting at $\le +0.25$, including overshoots) and long basis below `−1.5` (exiting at $\ge -0.25$). The structural band rule enters outside $[F_t^-, F_t^+]$ and exits upon crossing $F_t^*$. Execution cost assumptions are varied independently of the `4 bp` band buffer to isolate transaction-cost sensitivity.
-- **Causal Order Sizing & Rebalancing Policies:** Orders are sized strictly from signal-time prices (`shift(lag)`) against `$10M` fixed reference notional $C$. Using **tailed hedge price** $H_{t-\text{lag}} = F_{t-\text{lag}}^*$ (or $S_{t-\text{lag}}$ in the `untailed` scenario), ideal contract count is $N_t^* = \text{round}(C / (50 H_{t-\text{lag}}))$ for whole-contract `SPY` runs (fractional for `index`), paired with $M_t^* = -N_t^* \cdot 50 H_{t-\text{lag}} / P_{t-\text{lag}}$ shares (rounded for whole-contract `SPY`). Three rebalancing modes are evaluated in [results/checks.csv](../results/checks.csv):
-  - **`fixed` (Baseline):** Locks $(N, M)$ at trade entry until flat or directional reversal.
-  - **`threshold`:** Rebalances active holdings only when relative drift in contracts or shares reaches `2.0%`.
-  - **`daily`:** Updates $(N, M)$ every active session to maintain constant `$10M` tailed notional.
-- **Roll, Early-Close & Return Accounting:** All positions flatten at least `2` trading sessions prior to quarterly SOQ settlement, ahead of excluded early closes, whenever a lagged signal would cross into a new contract code, and on the final sample date (no roll return is earned). Daily gross excess return divides dollar P&L—futures variation $50 N_{t-1}\Delta F_t$, cash price change $M_{t-1}\Delta P_t$, ex-date `SPY` distributions (or continuous index accrual), minus calendar-day financing $M_{t-1} P_{t-1}(e^{(r_{t-1} + s)\Delta t} - 1)$—by fixed reference capital $C$. Transaction costs apply `one_way_cost_bps` to half the sum of absolute share and contract notional turnover at execution closes. Equity curves compound normalized daily returns from `1.0` (`running_peak` clipped at $\ge 1.0$), and Sortino uses a zero target across all sample days. Borrow availability, dividend payment delays, margin collateral haircuts, market impact, and intraday spread dynamics lie outside the simulation.
+### How sizing affects the result
 
----
+At the signal close, let $C$ be target dollars, $H=F^*$ the hedge reference, $P$ the cash price and $p$ the signed futures direction. Entry quantities before rounding are
 
-## 4. Statistical Diagnostics & Limitations
+$$N=p C/(50H), \qquad Q=-50 N H/P.$$
 
-- **Time-Series Persistence ([results/ar.csv](../results/ar.csv), [results/adf.csv](../results/adf.csv)):** Within-contract adjacent eligible mispricing pairs yield a pooled AR(1) coefficient of **`0.763`** (naive AR(1) half-life `2.56` sessions), but strong residual autocorrelation (`Ljung-Box(10)` $p < 0.001$) indicates multi-scale regime persistence rather than simple first-order decay. Contract-level ADF regressions serve only as short-sample exploratory diagnostics.
-- **Autocorrelation-Robust Performance Inference ([results/checks.csv](../results/checks.csv)):** Annualized Sharpe (`252` days) confidence intervals use `2,000` circular `20`-session block resamples (`seed = 351`). Mean excess-return $t$-statistics and ex-post S&P 500 beta regressions (including flat days) use Newey-West HAC covariance (`10` lags). Across all four baseline `Lag = 1D` strategies, HAC $|t| \le 1.65$.
-- **Hyperparameter Grid & Retrospective Walk-Forward ([results/parameters.csv](../results/parameters.csv), [results/walk.csv](../results/walk.csv)):** Crossing lookback windows `{20, 40, 60}` with Z-score entries `{1.25, 1.50, 1.75}` provides `9` correlated trials; reported PSR and 9-trial Deflated Sharpe Ratio (`dsr_iid_9`) values are illustrative IID approximations. Annual expanding-window walk-forward selection (choosing the prior full-year grid leader starting from 2022 with indicator warm-up and flat year-start holdings) yielded out-of-year `SPY` Z-score Sharpes of **`+0.25`** (2024), **`−1.14`** (2025), and **`−0.59`** (2026). Because model specification choices were designed with awareness of the 2022–2026 sample, genuine prospective validation requires future out-of-sample data.
+For whole contracts, round $N$ first and then compute and round SPY shares $Q$. The three policies hold signal dates, exits and information timing constant.
+
+- **Fixed** retains $N$ and $Q$ until the position closes. Exposure drifts with prices.
+- **Daily** updates both targets at each eligible close. Only executed quantity changes incur costs.
+- **Threshold** updates both targets when $\left|50\, |N_{\mathrm{held}}| H-C\right|/C > 0.05$. Exactly 5% leaves quantities unchanged. The test uses the latest available signal close and the last executed contract count. The threshold controls reference notional drift, not hedge error.
+
+Mandatory exits override sizing. For the SPY band, fixed quantities reduced cumulative cost by 4.16 bp compared with daily resizing. Gross annual excess return also changed from −0.056% to −0.029%. Even before execution fees, this band specification lost money. The corresponding fixed Z-score earned +0.055% before fees. See the [cost grid](../results/grid.csv). Same-close results use information unavailable when an order would have to be submitted and serve only as a timing diagnostic.
+
+Daily P&L includes futures variation, cash price change, ex-date SPY distributions or modeled index accrual, and financing over calendar days. Costs apply to absolute changes in shares and contracts at execution prices, including resizing and liquidation. Daily returns divide by fixed reference notional and are compounded into a normalized performance index. Drawdown starts at one. Sortino uses zero as the target and all days in the denominator. Actual borrow availability, payment delays, collateral, market impact, margin calls and intraday spread data remain outside the model.
+
+## Diagnostics and limitations
+
+- [AR estimates](../results/ar.csv) use adjacent eligible observations within the same contract. The pooled coefficient is 0.763, implying a model half-life of 2.56 sessions. Strong residual autocorrelation weakens that interpretation. The pooled Ljung–Box check concatenates eligible residuals. [ADF tests](../results/adf.csv) are exploratory short-sample diagnostics by contract.
+- Sharpe uses 252 days. Percentile intervals use 2,000 circular 20-session block resamples with seed 351. HAC mean tests and daily market beta regressions use ten lags. The beta comparison includes flat days. No fixed neutrality bound is assumed.
+- [Parameter tests](../results/parameters.csv) cross windows of 20, 40 and 60 sessions with entries of 1.25, 1.5 and 1.75. PSR and nine-trial deflation are illustrative IID approximations. Correlated trials and serial dependence limit their interpretation.
+- [Walk-forward results](../results/walk.csv) start each year flat with historical indicator warm-up. The expanding rule selects the best net training Sharpe using only complete preceding years starting in 2022. The selected SPY Z-score Sharpes for 2024, 2025 and 2026 were 0.25, −1.14 and −0.59. The research design had already seen the sample. Independent prospective validation requires new observations.
+
+## Reproduction
+
+See the [environment and dashboard instructions](../README.md#run-the-dashboard). Run `python -m src.research` to build all summaries and the four fixed-quantity ledgers. In `results/daily/spy_no_arbitrage_band.csv`, inspect the April 9 and 10 rows together. The first row gives the quantities earning the next price move. Costs apply on the date the quantities change. GitHub Actions also uploads the four ledgers as **daily-ledgers**.
+
+In [walk.csv](../results/walk.csv), `fixed_parameters` refers to unchanged signal settings. Both the fixed-parameter and expanding runs use fixed entry quantities. In [checks.csv](../results/checks.csv), `baseline` uses the same fixed sizing while `daily` and `threshold` change only the sizing rule.
